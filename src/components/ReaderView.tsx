@@ -1,0 +1,898 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bookmark as BookmarkIcon,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Headphones,
+  Languages,
+  List,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import {
+  AppSettings,
+  Book,
+  Bookmark,
+  LanguageOption,
+  ReaderTheme,
+  ReadingProgress,
+} from '../types';
+import {
+  settingsService,
+  splitIntoSentences,
+  translationService,
+  ttsService,
+} from '../services/voxService';
+import { LanguageSelector } from './LanguageSelector';
+import { Waveform } from './Waveform';
+
+interface ReaderViewProps {
+  books: Book[];
+  activeBookId: string | null;
+  progressMap: Record<string, ReadingProgress>;
+  bookmarks: Bookmark[];
+  settings: AppSettings;
+  languages: LanguageOption[];
+  onSelectBook: (bookId: string) => void;
+  onSaveProgress: (progress: ReadingProgress) => void;
+  onAddBookmark: (bm: Omit<Bookmark, 'id' | 'createdAt'>) => void;
+  onRemoveBookmark: (id: string) => void;
+  onUpdateSettings: (next: AppSettings) => void;
+  onGoToTranslate: (text: string) => void;
+  onGoToSettings: () => void;
+}
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  books,
+  activeBookId,
+  progressMap,
+  bookmarks,
+  settings,
+  languages,
+  onSelectBook,
+  onSaveProgress,
+  onAddBookmark,
+  onRemoveBookmark,
+  onUpdateSettings,
+  onGoToTranslate,
+  onGoToSettings,
+}) => {
+  const book = useMemo(
+    () => books.find((b) => b.id === activeBookId) || books[0] || null,
+    [books, activeBookId]
+  );
+
+  const initialProg = book ? progressMap[book.id] : undefined;
+  const [chapterIndex, setChapterIndex] = useState<number>(
+    initialProg?.chapterIndex ?? 0
+  );
+  const [activeSentenceIdx, setActiveSentenceIdx] = useState<number>(
+    initialProg?.sentenceIndex ?? 0
+  );
+
+  // Sync chapter index when book changes
+  useEffect(() => {
+    if (!book) return;
+    const p = progressMap[book.id];
+    const safeCh =
+      p && p.chapterIndex < book.chapters.length ? p.chapterIndex : 0;
+    setChapterIndex(safeCh);
+    setActiveSentenceIdx(p?.sentenceIndex ?? 0);
+    stopAudio();
+  }, [book?.id]);
+
+  // Sidebar drawer state on mobile
+  const [showSidebar, setShowSidebar] = useState(false);
+
+  // TTS state
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [selectedVoiceURI, setSelectedVoiceURI] = useState<string>(
+    settings.defaultVoiceURI
+  );
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [sleepMinutes, setSleepMinutes] = useState<number>(0); // 0 = off, -1 = end of chapter
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+
+  // Highlight / inline translation state
+  const [selectedText, setSelectedText] = useState('');
+  const [inlineLangCode, setInlineLangCode] = useState(
+    settings.defaultTargetLanguageCode || 'es'
+  );
+  const [inlineTranslation, setInlineTranslation] = useState<string | null>(null);
+  const [inlineTranslating, setInlineTranslating] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const playbackSessionRef = useRef(0);
+  const playStartTimestampRef = useRef<number | null>(null);
+  const sentencesRef = useRef<string[]>([]);
+
+  // Load real device voices
+  const refreshVoices = () => {
+    if (!ttsService.isSupported()) return;
+    const list = ttsService.getDeviceVoices();
+    setVoices(list);
+    if (!selectedVoiceURI && list.length > 0) {
+      const englishOrFirst =
+        list.find((v) => v.lang.startsWith('en')) || list[0];
+      setSelectedVoiceURI(englishOrFirst.voiceURI);
+    }
+  };
+
+  useEffect(() => {
+    refreshVoices();
+    if (ttsService.isSupported()) {
+      window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+      return () => {
+        window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+      };
+    }
+  }, []);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      playbackSessionRef.current += 1;
+      ttsService.stop();
+    };
+  }, []);
+
+  const currentChapter = book?.chapters[chapterIndex] || book?.chapters[0];
+  const sentences = useMemo(
+    () => (currentChapter ? splitIntoSentences(currentChapter.content) : []),
+    [currentChapter?.id, currentChapter?.content]
+  );
+  sentencesRef.current = sentences;
+
+  // Save reading progress whenever chapter or sentence advances
+  useEffect(() => {
+    if (!book || !currentChapter) return;
+    const totalChapters = Math.max(1, book.chapters.length);
+    const chProgress =
+      sentences.length > 0 ? (activeSentenceIdx + 1) / sentences.length : 1;
+    const overall = Math.min(
+      100,
+      Math.round(((chapterIndex + chProgress) / totalChapters) * 100)
+    );
+
+    onSaveProgress({
+      bookId: book.id,
+      chapterIndex,
+      sentenceIndex: activeSentenceIdx,
+      scrollPercent: Math.round(chProgress * 100),
+      overallPercent: overall,
+      updatedAt: new Date().toISOString(),
+    });
+  }, [book?.id, chapterIndex, activeSentenceIdx, sentences.length]);
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (!isPlaying || sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      stopAudio();
+      setSleepMinutes(0);
+      setSleepRemainingSec(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSleepRemainingSec((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, sleepRemainingSec]);
+
+  const recordElapsedAudio = () => {
+    if (playStartTimestampRef.current) {
+      const elapsedSec = (Date.now() - playStartTimestampRef.current) / 1000;
+      if (elapsedSec > 2) {
+        settingsService.recordListeningSeconds(elapsedSec);
+      }
+      playStartTimestampRef.current = null;
+    }
+  };
+
+  const stopAudio = () => {
+    playbackSessionRef.current += 1;
+    ttsService.stop();
+    setIsPlaying(false);
+    setIsPaused(false);
+    recordElapsedAudio();
+  };
+
+  const speakFromIndex = (startIdx: number, targetChIdx = chapterIndex) => {
+    if (!ttsService.isSupported()) {
+      setTtsError('Speech synthesis is not supported in this browser.');
+      return;
+    }
+    const targetChapter = book?.chapters[targetChIdx];
+    const targetSentences = targetChapter
+      ? splitIntoSentences(targetChapter.content)
+      : [];
+
+    if (targetSentences.length === 0 || startIdx >= targetSentences.length) {
+      stopAudio();
+      return;
+    }
+
+    setTtsError(null);
+    const sessionId = ++playbackSessionRef.current;
+    setIsPlaying(true);
+    setIsPaused(false);
+    if (!playStartTimestampRef.current) {
+      playStartTimestampRef.current = Date.now();
+    }
+
+    const playNext = (idx: number) => {
+      if (playbackSessionRef.current !== sessionId) return;
+      if (idx >= targetSentences.length) {
+        // End of chapter reached
+        if (sleepMinutes === -1) {
+          stopAudio();
+          setSleepMinutes(0);
+          return;
+        }
+        if (book && targetChIdx + 1 < book.chapters.length) {
+          const nextCh = targetChIdx + 1;
+          setChapterIndex(nextCh);
+          setActiveSentenceIdx(0);
+          speakFromIndex(0, nextCh);
+        } else {
+          stopAudio();
+        }
+        return;
+      }
+
+      setActiveSentenceIdx(idx);
+      ttsService.speakText(targetSentences[idx], {
+        voiceURI: selectedVoiceURI,
+        rate: settings.speechRate,
+        pitch: settings.speechPitch,
+        onEnd: () => {
+          if (playbackSessionRef.current === sessionId) {
+            playNext(idx + 1);
+          }
+        },
+        onError: (reason) => {
+          if (playbackSessionRef.current === sessionId) {
+            setTtsError(reason);
+            stopAudio();
+          }
+        },
+      });
+    };
+
+    playNext(startIdx);
+  };
+
+  const handlePlayPause = () => {
+    if (isPlaying && !isPaused) {
+      ttsService.pause();
+      setIsPaused(true);
+      recordElapsedAudio();
+    } else if (isPlaying && isPaused) {
+      ttsService.resume();
+      setIsPaused(false);
+      playStartTimestampRef.current = Date.now();
+    } else {
+      speakFromIndex(activeSentenceIdx, chapterIndex);
+    }
+  };
+
+  const handleSelectChapter = (idx: number) => {
+    const wasPlaying = isPlaying;
+    stopAudio();
+    setChapterIndex(idx);
+    setActiveSentenceIdx(0);
+    setShowSidebar(false);
+    if (wasPlaying) {
+      setTimeout(() => speakFromIndex(0, idx), 60);
+    }
+  };
+
+  const handleTextSelection = () => {
+    const sel = window.getSelection()?.toString().trim() || '';
+    if (sel.length > 1) {
+      setSelectedText(sel.slice(0, 1500));
+      setInlineTranslation(null);
+      setInlineError(null);
+    }
+  };
+
+  const runInlineTranslation = async (textToTranslate: string) => {
+    const targetLang =
+      languages.find((l) => l.code === inlineLangCode) || languages[0];
+    setInlineTranslating(true);
+    setInlineError(null);
+    const res = await translationService.translateText(
+      textToTranslate,
+      targetLang,
+      book ? `${book.title} — ${currentChapter?.title}` : undefined
+    );
+    setInlineTranslating(false);
+    if (res.ok) {
+      setInlineTranslation(res.translatedText);
+    } else {
+      setInlineError(res.message);
+    }
+  };
+
+  const handleAddBookmark = () => {
+    if (!book || !currentChapter) return;
+    const excerpt =
+      selectedText ||
+      sentences[activeSentenceIdx] ||
+      currentChapter.content.slice(0, 140);
+    onAddBookmark({
+      bookId: book.id,
+      chapterIndex,
+      chapterTitle: currentChapter.title,
+      excerpt: excerpt.slice(0, 180),
+    });
+  };
+
+  const bookBookmarks = useMemo(
+    () => (book ? bookmarks.filter((bm) => bm.bookId === book.id) : []),
+    [bookmarks, book?.id]
+  );
+
+  if (!book) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-16 text-center">
+        <h1 className="text-2xl font-bold text-slate-900">No book selected</h1>
+        <p className="mt-2 text-sm text-slate-600">
+          Add or select a book from your Library to start reading and listening.
+        </p>
+      </div>
+    );
+  }
+
+  const themeClasses: Record<ReaderTheme, string> = {
+    light: 'bg-white text-slate-900 border-slate-200',
+    dark: 'bg-slate-950 text-slate-100 border-slate-800',
+    sepia: 'bg-[#FBF5E9] text-[#3B2F23] border-[#E5D7BE]',
+  };
+
+  const mutedTextClass =
+    settings.readerTheme === 'dark' ? 'text-slate-400' : 'text-slate-500';
+
+  return (
+    <div className="animate-page-enter mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-6">
+      {/* Top Book & Controls Strip */}
+      <div className="mb-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowSidebar(!showSidebar)}
+            className="lg:hidden inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
+          >
+            <List className="h-4 w-4" aria-hidden="true" />
+            Chapters
+          </button>
+          <div className="min-w-0">
+            <select
+              value={book.id}
+              onChange={(e) => onSelectBook(e.target.value)}
+              aria-label="Switch book"
+              className="max-w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+            >
+              {books.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.title} — {b.author}
+                </option>
+              ))}
+            </select>
+            <p className="mt-0.5 text-xs text-slate-500 truncate px-1">
+              {currentChapter?.title} · Chapter {chapterIndex + 1} of {book.chapters.length}
+            </p>
+          </div>
+        </div>
+
+        {/* Typography & Theme Controls */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-1">
+            {(['light', 'sepia', 'dark'] as ReaderTheme[]).map((theme) => (
+              <button
+                key={theme}
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({ ...settings, readerTheme: theme })
+                }
+                className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize transition-colors ${
+                  settings.readerTheme === theme
+                    ? 'bg-blue-700 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {theme}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  readerFontSize: Math.max(14, settings.readerFontSize - 2),
+                })
+              }
+              aria-label="Decrease font size"
+              className="px-2 py-0.5 text-xs font-bold text-slate-700 hover:text-blue-700"
+            >
+              A-
+            </button>
+            <span className="font-mono-tabular text-xs text-slate-500 px-1">
+              {settings.readerFontSize}px
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  readerFontSize: Math.min(26, settings.readerFontSize + 2),
+                })
+              }
+              aria-label="Increase font size"
+              className="px-2 py-0.5 text-xs font-bold text-slate-700 hover:text-blue-700"
+            >
+              A+
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAddBookmark}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-orange-400 hover:text-orange-600"
+          >
+            <BookmarkIcon className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
+            Bookmark
+          </button>
+        </div>
+      </div>
+
+      {/* LISTEN AUDIO STUDIO BAR (Web Speech API) */}
+      <section
+        aria-label="Audio playback controls"
+        className="mb-6 rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50 via-white to-purple-50 p-4 sm:p-5"
+      >
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handlePlayPause}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-700 to-purple-700 px-4 py-2.5 text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all"
+            >
+              {isPlaying && !isPaused ? (
+                <>
+                  <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                  Pause
+                </>
+              ) : isPaused ? (
+                <>
+                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                  Resume
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                  Listen Aloud
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={stopAudio}
+              disabled={!isPlaying && !isPaused}
+              aria-label="Stop audio"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              Stop
+            </button>
+
+            <Waveform isPlaying={isPlaying && !isPaused} bars={10} className="px-1" />
+
+            <div className="text-xs text-slate-600">
+              <span className="font-semibold text-slate-900">Chosen device voice</span>
+              <span className="block text-[11px] text-slate-500">
+                Browser speech synthesis · Sentence {activeSentenceIdx + 1} of{' '}
+                {Math.max(1, sentences.length)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Device Voice Picker */}
+            <div className="flex items-center gap-1.5 min-w-[200px]">
+              <Volume2 className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
+              <select
+                value={selectedVoiceURI}
+                onChange={(e) => {
+                  setSelectedVoiceURI(e.target.value);
+                  onUpdateSettings({
+                    ...settings,
+                    defaultVoiceURI: e.target.value,
+                  });
+                }}
+                aria-label="Choose device voice"
+                className="w-full max-w-[220px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+              >
+                {voices.length === 0 ? (
+                  <option value="">Default browser voice</option>
+                ) : (
+                  voices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            {/* Speed */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+              <span>Speed</span>
+              <select
+                value={settings.speechRate}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    speechRate: parseFloat(e.target.value),
+                  })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular"
+              >
+                {[0.75, 0.9, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0].map((r) => (
+                  <option key={r} value={r}>
+                    {r}x
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Pitch */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+              <span>Pitch</span>
+              <select
+                value={settings.speechPitch}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    speechPitch: parseFloat(e.target.value),
+                  })
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular"
+              >
+                {[0.7, 0.85, 1.0, 1.15, 1.3].map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Sleep Timer */}
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+              <Clock className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
+              <select
+                value={sleepMinutes}
+                onChange={(e) => {
+                  const val = parseInt(e.target.value, 10);
+                  setSleepMinutes(val);
+                  setSleepRemainingSec(val > 0 ? val * 60 : null);
+                }}
+                aria-label="Sleep timer"
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+              >
+                <option value={0}>Sleep: Off</option>
+                <option value={10}>Sleep: 10 min</option>
+                <option value={15}>Sleep: 15 min</option>
+                <option value={30}>Sleep: 30 min</option>
+                <option value={-1}>End of chapter</option>
+              </select>
+            </label>
+
+            {sleepRemainingSec !== null && sleepRemainingSec > 0 && (
+              <span className="font-mono-tabular text-xs font-semibold text-orange-600">
+                {Math.floor(sleepRemainingSec / 60)}:
+                {String(sleepRemainingSec % 60).padStart(2, '0')}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {ttsError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-xs text-slate-900"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 text-orange-600" aria-hidden="true" />
+              {ttsError}
+            </span>
+            <button
+              type="button"
+              onClick={() => speakFromIndex(activeSentenceIdx, chapterIndex)}
+              className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+            >
+              <RotateCcw className="h-3 w-3" /> Retry
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Main Reader Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Chapters & Bookmarks Sidebar */}
+        <aside
+          className={`lg:col-span-3 space-y-6 ${
+            showSidebar ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+              Chapters ({book.chapters.length})
+            </h2>
+            <ul className="space-y-1 max-h-80 overflow-y-auto pr-1">
+              {book.chapters.map((ch, idx) => (
+                <li key={ch.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectChapter(idx)}
+                    className={`w-full text-left rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                      idx === chapterIndex
+                        ? 'bg-blue-700 text-white'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-mono-tabular opacity-75 mr-1.5">
+                      {idx + 1}.
+                    </span>
+                    {ch.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+              Bookmarks ({bookBookmarks.length})
+            </h2>
+            {bookBookmarks.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Tap Bookmark above while reading to save a passage.
+              </p>
+            ) : (
+              <ul className="space-y-2.5 max-h-64 overflow-y-auto">
+                {bookBookmarks.map((bm) => (
+                  <li
+                    key={bm.id}
+                    className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectChapter(bm.chapterIndex)}
+                        className="font-semibold text-blue-700 hover:underline truncate"
+                      >
+                        {bm.chapterTitle}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveBookmark(bm.id)}
+                        aria-label="Remove bookmark"
+                        className="text-slate-400 hover:text-orange-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <p className="mt-1 text-slate-600 line-clamp-2">
+                      “{bm.excerpt}”
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        {/* Chapter Reading Surface */}
+        <div className="lg:col-span-9 space-y-4">
+          {/* Highlight-to-Translate / Chapter Translate Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
+            <div className="flex items-center gap-2 text-xs text-slate-600">
+              <Languages className="h-4 w-4 text-purple-700 shrink-0" aria-hidden="true" />
+              {selectedText ? (
+                <span className="truncate max-w-xs sm:max-w-md font-medium text-slate-900">
+                  Selected: “{selectedText.slice(0, 70)}
+                  {selectedText.length > 70 ? '...' : ''}”
+                </span>
+              ) : (
+                <span>Highlight any text below to translate, or translate the full chapter</span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <LanguageSelector
+                languages={languages}
+                value={inlineLangCode}
+                onChange={setInlineLangCode}
+                id="reader-inline-lang"
+                className="w-44"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void runInlineTranslation(
+                    selectedText || currentChapter?.content.slice(0, 3000) || ''
+                  )
+                }
+                disabled={inlineTranslating}
+                className="rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {inlineTranslating
+                  ? 'Translating...'
+                  : selectedText
+                  ? 'Translate Selection'
+                  : 'Translate Chapter'}
+              </button>
+              {selectedText && (
+                <button
+                  type="button"
+                  onClick={() => onGoToTranslate(selectedText)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Open Side-by-Side
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Inline Translation Result Drawer */}
+          {(inlineTranslation || inlineError) && (
+            <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-4">
+              {inlineError ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-900">
+                  <span>{inlineError}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onGoToSettings}
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800"
+                    >
+                      Add Gemini Key in Settings
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineError(null)}
+                      className="text-slate-600 hover:text-slate-900"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <span className="text-xs font-bold text-purple-900">
+                      Translation ({languages.find((l) => l.code === inlineLangCode)?.name})
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const langObj = languages.find((l) => l.code === inlineLangCode);
+                          if (inlineTranslation) {
+                            ttsService.speakText(inlineTranslation, {
+                              lang: langObj?.bcp47,
+                              rate: settings.speechRate,
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50"
+                      >
+                        <Headphones className="h-3 w-3" /> Listen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInlineTranslation(null)}
+                        className="text-xs text-slate-600 hover:text-slate-900"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <p className="font-serif-reader text-sm sm:text-base text-slate-900 whitespace-pre-line leading-relaxed">
+                    {inlineTranslation}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Main Book Typography Container */}
+          <article
+            onMouseUp={handleTextSelection}
+            onTouchEnd={handleTextSelection}
+            className={`rounded-xl border p-6 sm:p-10 transition-colors ${
+              themeClasses[settings.readerTheme]
+            }`}
+          >
+            <header className="mb-6 pb-4 border-b border-current/10">
+              <p className={`text-xs font-semibold ${mutedTextClass}`}>
+                {book.title} · Chapter {chapterIndex + 1} of {book.chapters.length}
+              </p>
+              <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight">
+                {currentChapter?.title}
+              </h1>
+            </header>
+
+            <div
+              className="font-serif-reader leading-[1.8] space-y-4 max-w-[70ch]"
+              style={{ fontSize: `${settings.readerFontSize}px` }}
+            >
+              <p>
+                {sentences.map((sentence, idx) => {
+                  const isActive = idx === activeSentenceIdx && (isPlaying || isPaused);
+                  const isSavedPos = idx === activeSentenceIdx && !isPlaying && !isPaused;
+                  return (
+                    <span
+                      key={idx}
+                      onClick={() => speakFromIndex(idx, chapterIndex)}
+                      title="Click sentence to listen from here"
+                      className={`cursor-pointer rounded px-0.5 transition-colors ${
+                        isActive
+                          ? settings.readerTheme === 'dark'
+                            ? 'bg-orange-500/30 text-white'
+                            : 'bg-orange-100 text-slate-950 underline decoration-orange-500 decoration-2 underline-offset-4'
+                          : isSavedPos
+                          ? settings.readerTheme === 'dark'
+                            ? 'bg-blue-500/20'
+                            : 'bg-blue-50/70'
+                          : 'hover:bg-blue-500/10'
+                      }`}
+                    >
+                      {sentence}{' '}
+                    </span>
+                  );
+                })}
+              </p>
+            </div>
+
+            {/* Chapter Pagination */}
+            <footer className="mt-10 pt-6 border-t border-current/10 flex items-center justify-between gap-4">
+              <button
+                type="button"
+                disabled={chapterIndex === 0}
+                onClick={() => handleSelectChapter(chapterIndex - 1)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-current/20 px-4 py-2 text-xs font-semibold disabled:opacity-35 hover:bg-blue-500/10"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                Previous Chapter
+              </button>
+
+              <button
+                type="button"
+                disabled={chapterIndex >= book.chapters.length - 1}
+                onClick={() => handleSelectChapter(chapterIndex + 1)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-35 hover:bg-purple-700"
+              >
+                Next Chapter
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </footer>
+          </article>
+        </div>
+      </div>
+    </div>
+  );
+};

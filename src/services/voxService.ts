@@ -1,0 +1,1758 @@
+import {
+  BIBLE_VERSIONS,
+  getBundledChapter,
+} from '../data/bibleData';
+import { WORLD_LANGUAGES } from '../data/languages';
+import { SAMPLE_PUBLIC_DOMAIN_BOOKS } from '../data/sampleBooks';
+import {
+  isSupabaseConfigured,
+  supabase,
+  supabaseConfigMessage,
+} from '../lib/supabaseClient';
+import {
+  AppSettings,
+  AuthSessionInfo,
+  BibleChapterData,
+  BibleTranslationId,
+  Book,
+  Bookmark,
+  Chapter,
+  LanguageOption,
+  ReaderTheme,
+  ReadingProgress,
+  TranslationRecord,
+  UsageMetrics,
+  UserProfile,
+  UserRole,
+} from '../types';
+
+const STORAGE_KEYS = {
+  BOOKS: 'voxlingua_books_v1',
+  PROGRESS: 'voxlingua_progress_v1',
+  BOOKMARKS: 'voxlingua_bookmarks_v1',
+  TRANSLATIONS: 'voxlingua_translations_v1',
+  SETTINGS: 'voxlingua_settings_v1',
+  LANGUAGES_STATE: 'voxlingua_languages_enabled_v1',
+  BIBLE_CACHE: 'voxlingua_bible_cache_v1',
+  LISTEN_MINUTES: 'voxlingua_listen_minutes_v1',
+} as const;
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const ALLOWED_EXTENSIONS = ['.epub', '.pdf', '.txt'];
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  apiKeys: {
+    geminiKey: '',
+    groqKey: '',
+    openrouterKey: '',
+    preferredProvider: 'gemini',
+  },
+  defaultVoiceURI: '',
+  defaultTargetLanguageCode: 'es',
+  readerTheme: 'light',
+  readerFontSize: 18,
+  speechRate: 1.0,
+  speechPitch: 1.0,
+  bibleTranslation: 'web',
+};
+
+/**
+ * StorageAdapter abstraction:
+ * Implemented by both localStorageAdapter (guest/offline fallback) and
+ * supabaseAdapter (authenticated cloud sync via Postgres + Storage).
+ */
+export interface StorageAdapter {
+  getBooks(): Book[];
+  saveBooks(books: Book[]): void;
+  getProgressMap(): Record<string, ReadingProgress>;
+  saveProgress(progress: ReadingProgress): void;
+  getBookmarks(): Bookmark[];
+  saveBookmarks(bookmarks: Bookmark[]): void;
+  getTranslations(): TranslationRecord[];
+  saveTranslations(records: TranslationRecord[]): void;
+  getSettings(): AppSettings;
+  saveSettings(settings: AppSettings): void;
+  getLanguageStates(): Record<string, boolean>;
+  saveLanguageStates(map: Record<string, boolean>): void;
+  getListenMinutes(): number;
+  addListenMinutes(minutes: number): void;
+  clearAll(): void;
+}
+
+function safeReadJSON<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWriteJSON(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Handle storage quota gracefully
+  }
+}
+
+function createId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isUuid(value: string): boolean {
+  return UUID_REGEX.test(value);
+}
+
+export const localStorageAdapter: StorageAdapter = {
+  getBooks() {
+    const existing = safeReadJSON<Book[] | null>(STORAGE_KEYS.BOOKS, null);
+    if (!existing) {
+      safeWriteJSON(STORAGE_KEYS.BOOKS, SAMPLE_PUBLIC_DOMAIN_BOOKS);
+      return SAMPLE_PUBLIC_DOMAIN_BOOKS;
+    }
+    let updated = false;
+    const synced = existing.map((book) => {
+      const sample = SAMPLE_PUBLIC_DOMAIN_BOOKS.find((s) => s.id === book.id);
+      if (sample?.coverImageUrl && book.coverImageUrl !== sample.coverImageUrl) {
+        updated = true;
+        return { ...book, coverImageUrl: sample.coverImageUrl };
+      }
+      return book;
+    });
+    if (updated) {
+      safeWriteJSON(STORAGE_KEYS.BOOKS, synced);
+    }
+    return synced;
+  },
+  saveBooks(books) {
+    safeWriteJSON(STORAGE_KEYS.BOOKS, books);
+  },
+  getProgressMap() {
+    return safeReadJSON<Record<string, ReadingProgress>>(STORAGE_KEYS.PROGRESS, {});
+  },
+  saveProgress(progress) {
+    const map = this.getProgressMap();
+    map[progress.bookId] = progress;
+    safeWriteJSON(STORAGE_KEYS.PROGRESS, map);
+  },
+  getBookmarks() {
+    return safeReadJSON<Bookmark[]>(STORAGE_KEYS.BOOKMARKS, []);
+  },
+  saveBookmarks(bookmarks) {
+    safeWriteJSON(STORAGE_KEYS.BOOKMARKS, bookmarks);
+  },
+  getTranslations() {
+    return safeReadJSON<TranslationRecord[]>(STORAGE_KEYS.TRANSLATIONS, []);
+  },
+  saveTranslations(records) {
+    safeWriteJSON(STORAGE_KEYS.TRANSLATIONS, records);
+  },
+  getSettings() {
+    const saved = safeReadJSON<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
+    return {
+      ...DEFAULT_SETTINGS,
+      ...saved,
+      apiKeys: {
+        ...DEFAULT_SETTINGS.apiKeys,
+        ...(saved.apiKeys || {}),
+      },
+    };
+  },
+  saveSettings(settings) {
+    safeWriteJSON(STORAGE_KEYS.SETTINGS, settings);
+  },
+  getLanguageStates() {
+    return safeReadJSON<Record<string, boolean>>(STORAGE_KEYS.LANGUAGES_STATE, {});
+  },
+  saveLanguageStates(map) {
+    safeWriteJSON(STORAGE_KEYS.LANGUAGES_STATE, map);
+  },
+  getListenMinutes() {
+    return safeReadJSON<number>(STORAGE_KEYS.LISTEN_MINUTES, 0);
+  },
+  addListenMinutes(minutes) {
+    const current = this.getListenMinutes();
+    safeWriteJSON(STORAGE_KEYS.LISTEN_MINUTES, Math.round((current + minutes) * 10) / 10);
+  },
+  clearAll() {
+    Object.values(STORAGE_KEYS).forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+  },
+};
+
+// ============================================================================
+// Supabase Cloud Cache & Adapter
+// ============================================================================
+interface CloudState {
+  userId: string | null;
+  profile: UserProfile | null;
+  books: Book[];
+  progressMap: Record<string, ReadingProgress>;
+  bookmarks: Bookmark[];
+  translations: TranslationRecord[];
+  languageStates: Record<string, boolean>;
+  listenMinutes: number;
+  synced: boolean;
+}
+
+const cloudState: CloudState = {
+  userId: null,
+  profile: null,
+  books: [],
+  progressMap: {},
+  bookmarks: [],
+  translations: [],
+  languageStates: {},
+  listenMinutes: 0,
+  synced: false,
+};
+
+const progressTimers = new Map<string, number>();
+
+function resetCloudState(): void {
+  cloudState.userId = null;
+  cloudState.profile = null;
+  cloudState.books = [];
+  cloudState.progressMap = {};
+  cloudState.bookmarks = [];
+  cloudState.translations = [];
+  cloudState.languageStates = {};
+  cloudState.listenMinutes = 0;
+  cloudState.synced = false;
+  progressTimers.forEach((timerId) => window.clearTimeout(timerId));
+  progressTimers.clear();
+}
+
+function mapProfileRow(row: Record<string, unknown>): UserProfile {
+  return {
+    id: String(row.id),
+    email: String(row.email || ''),
+    fullName: String(row.full_name || ''),
+    role: row.role === 'admin' ? 'admin' : 'member',
+    preferredLanguage: String(row.preferred_language || 'es'),
+    defaultVoiceURI: String(row.default_voice_uri || ''),
+    readerTheme:
+      row.reader_theme === 'dark' || row.reader_theme === 'sepia'
+        ? (row.reader_theme as ReaderTheme)
+        : 'light',
+    readerFontSize: Number(row.reader_font_size || 18),
+    speechRate: Number(row.speech_rate || 1.0),
+    speechPitch: Number(row.speech_pitch || 1.0),
+    bibleTranslation: row.bible_translation === 'kjv' ? 'kjv' : 'web',
+    listeningMinutes: Number(row.listening_minutes || 0),
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+async function ensureUserProfile(
+  userId: string,
+  email: string,
+  fullName?: string
+): Promise<UserProfile | null> {
+  if (!supabase) return null;
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (existing) {
+    return mapProfileRow(existing as Record<string, unknown>);
+  }
+
+  if (fetchErr) {
+    console.warn('[VoxLingua] Could not read profile:', fetchErr.message);
+  }
+
+  const { data: inserted, error: insertErr } = await supabase
+    .from('profiles')
+    .insert({
+      id: userId,
+      email,
+      full_name: fullName || '',
+      role: 'member',
+    })
+    .select('*')
+    .single();
+
+  if (insertErr || !inserted) {
+    console.warn('[VoxLingua] Could not create profile:', insertErr?.message);
+    return null;
+  }
+
+  return mapProfileRow(inserted as Record<string, unknown>);
+}
+
+async function persistProgressToSupabase(progress: ReadingProgress): Promise<void> {
+  if (!supabase || !cloudState.userId || !isUuid(progress.bookId)) return;
+  const { error } = await supabase.from('progress').upsert(
+    {
+      user_id: cloudState.userId,
+      book_id: progress.bookId,
+      chapter_index: progress.chapterIndex,
+      sentence_index: progress.sentenceIndex,
+      scroll_percent: Math.min(100, Math.max(0, Math.round(progress.scrollPercent))),
+      overall_percent: Math.min(100, Math.max(0, Math.round(progress.overallPercent))),
+    },
+    { onConflict: 'user_id,book_id' }
+  );
+  if (error) {
+    console.warn('[VoxLingua] Failed to sync progress:', error.message);
+  }
+}
+
+export const supabaseAdapter: StorageAdapter = {
+  getBooks() {
+    return cloudState.books.length > 0 ? cloudState.books : SAMPLE_PUBLIC_DOMAIN_BOOKS;
+  },
+  saveBooks(books) {
+    cloudState.books = books;
+  },
+  getProgressMap() {
+    return cloudState.progressMap;
+  },
+  saveProgress(progress) {
+    cloudState.progressMap = {
+      ...cloudState.progressMap,
+      [progress.bookId]: progress,
+    };
+    if (!supabase || !cloudState.userId || !isUuid(progress.bookId)) return;
+
+    const existingTimer = progressTimers.get(progress.bookId);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+    const timer = window.setTimeout(() => {
+      progressTimers.delete(progress.bookId);
+      void persistProgressToSupabase(progress);
+    }, 650);
+    progressTimers.set(progress.bookId, timer);
+  },
+  getBookmarks() {
+    return cloudState.bookmarks;
+  },
+  saveBookmarks(bookmarks) {
+    cloudState.bookmarks = bookmarks;
+  },
+  getTranslations() {
+    return cloudState.translations;
+  },
+  saveTranslations(records) {
+    cloudState.translations = records;
+  },
+  getSettings() {
+    const localSettings = localStorageAdapter.getSettings();
+    const p = cloudState.profile;
+    if (!p) return localSettings;
+    return {
+      ...localSettings,
+      defaultTargetLanguageCode: p.preferredLanguage || localSettings.defaultTargetLanguageCode,
+      defaultVoiceURI: p.defaultVoiceURI ?? localSettings.defaultVoiceURI,
+      readerTheme: p.readerTheme || localSettings.readerTheme,
+      readerFontSize: p.readerFontSize || localSettings.readerFontSize,
+      speechRate: p.speechRate || localSettings.speechRate,
+      speechPitch: p.speechPitch || localSettings.speechPitch,
+      bibleTranslation: p.bibleTranslation || localSettings.bibleTranslation,
+    };
+  },
+  saveSettings(settings) {
+    // Keep BYOK API keys strictly in localStorage (never stored in Postgres)
+    localStorageAdapter.saveSettings(settings);
+    if (cloudState.profile) {
+      cloudState.profile = {
+        ...cloudState.profile,
+        preferredLanguage: settings.defaultTargetLanguageCode,
+        defaultVoiceURI: settings.defaultVoiceURI,
+        readerTheme: settings.readerTheme,
+        readerFontSize: settings.readerFontSize,
+        speechRate: settings.speechRate,
+        speechPitch: settings.speechPitch,
+        bibleTranslation: settings.bibleTranslation,
+      };
+    }
+    if (supabase && cloudState.userId) {
+      void supabase
+        .from('profiles')
+        .update({
+          preferred_language: settings.defaultTargetLanguageCode,
+          default_voice_uri: settings.defaultVoiceURI,
+          reader_theme: settings.readerTheme,
+          reader_font_size: settings.readerFontSize,
+          speech_rate: settings.speechRate,
+          speech_pitch: settings.speechPitch,
+          bible_translation: settings.bibleTranslation,
+        })
+        .eq('id', cloudState.userId);
+    }
+  },
+  getLanguageStates() {
+    return cloudState.languageStates;
+  },
+  saveLanguageStates(map) {
+    cloudState.languageStates = map;
+  },
+  getListenMinutes() {
+    return cloudState.listenMinutes;
+  },
+  addListenMinutes(minutes) {
+    const next = Math.round((cloudState.listenMinutes + minutes) * 10) / 10;
+    cloudState.listenMinutes = next;
+    if (supabase && cloudState.userId) {
+      void supabase
+        .from('profiles')
+        .update({ listening_minutes: next })
+        .eq('id', cloudState.userId);
+    }
+  },
+  clearAll() {
+    localStorageAdapter.clearAll();
+  },
+};
+
+function getAdapter(): StorageAdapter {
+  return isSupabaseConfigured && cloudState.userId && cloudState.synced
+    ? supabaseAdapter
+    : localStorageAdapter;
+}
+
+export function isCloudSyncActive(): boolean {
+  return Boolean(isSupabaseConfigured && cloudState.userId && cloudState.synced);
+}
+
+export async function syncCloudDataForUser(
+  userId: string,
+  email: string,
+  fullName?: string
+): Promise<UserProfile | null> {
+  if (!supabase) return null;
+
+  cloudState.userId = userId;
+  const profile = await ensureUserProfile(userId, email, fullName);
+  cloudState.profile = profile;
+  cloudState.listenMinutes = profile?.listeningMinutes ?? 0;
+
+  const [booksRes, chaptersRes, bookmarksRes, progressRes, translationsRes, languagesRes] =
+    await Promise.all([
+      supabase.from('books').select('*').order('created_at', { ascending: false }),
+      supabase.from('chapters').select('*').order('order_index', { ascending: true }),
+      supabase
+        .from('bookmarks')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      supabase.from('progress').select('*').eq('user_id', userId),
+      supabase
+        .from('translations')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      supabase.from('languages').select('*'),
+    ]);
+
+  const chaptersByBook = new Map<string, Chapter[]>();
+  if (!chaptersRes.error && Array.isArray(chaptersRes.data)) {
+    for (const row of chaptersRes.data as Array<Record<string, unknown>>) {
+      const bookId = String(row.book_id);
+      const list = chaptersByBook.get(bookId) || [];
+      list.push({
+        id: String(row.id),
+        title: String(row.title),
+        content: String(row.content),
+        orderIndex: Number(row.order_index ?? 0),
+      });
+      chaptersByBook.set(bookId, list);
+    }
+  }
+
+  if (!booksRes.error && Array.isArray(booksRes.data) && booksRes.data.length > 0) {
+    cloudState.books = (booksRes.data as Array<Record<string, unknown>>).map((row) => {
+      const id = String(row.id);
+      const slug = row.slug ? String(row.slug) : null;
+      let chapters = chaptersByBook.get(id) || [];
+      if (chapters.length === 0 && slug) {
+        const sample = SAMPLE_PUBLIC_DOMAIN_BOOKS.find((s) => s.id === slug);
+        if (sample) {
+          chapters = sample.chapters;
+        }
+      }
+      return {
+        id,
+        userId: row.user_id ? String(row.user_id) : null,
+        slug,
+        title: String(row.title),
+        author: String(row.author),
+        format: (row.format as Book['format']) || 'builtin',
+        language: String(row.language || 'English'),
+        description: String(row.description || ''),
+        coverVariant: (row.cover_variant as Book['coverVariant']) || 'blue',
+        coverImageUrl: row.cover_image_url ? String(row.cover_image_url) : undefined,
+        featured: Boolean(row.featured),
+        isPublicDomain: Boolean(row.is_public_domain),
+        chapters,
+        createdAt: String(row.created_at || new Date().toISOString()),
+        fileSizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
+        storagePath: row.storage_path ? String(row.storage_path) : null,
+      };
+    });
+  } else {
+    cloudState.books = SAMPLE_PUBLIC_DOMAIN_BOOKS;
+  }
+
+  if (!bookmarksRes.error && Array.isArray(bookmarksRes.data)) {
+    cloudState.bookmarks = (bookmarksRes.data as Array<Record<string, unknown>>).map((row) => ({
+      id: String(row.id),
+      bookId: String(row.book_id),
+      chapterIndex: Number(row.chapter_index ?? 0),
+      chapterTitle: String(row.chapter_title || ''),
+      excerpt: String(row.excerpt || ''),
+      note: row.note ? String(row.note) : undefined,
+      createdAt: String(row.created_at || new Date().toISOString()),
+    }));
+  } else {
+    cloudState.bookmarks = [];
+  }
+
+  const progMap: Record<string, ReadingProgress> = {};
+  if (!progressRes.error && Array.isArray(progressRes.data)) {
+    for (const row of progressRes.data as Array<Record<string, unknown>>) {
+      const bookId = String(row.book_id);
+      progMap[bookId] = {
+        bookId,
+        chapterIndex: Number(row.chapter_index ?? 0),
+        sentenceIndex: Number(row.sentence_index ?? 0),
+        scrollPercent: Number(row.scroll_percent ?? 0),
+        overallPercent: Number(row.overall_percent ?? 0),
+        updatedAt: String(row.updated_at || new Date().toISOString()),
+      };
+    }
+  }
+  cloudState.progressMap = progMap;
+
+  if (!translationsRes.error && Array.isArray(translationsRes.data)) {
+    cloudState.translations = (translationsRes.data as Array<Record<string, unknown>>).map(
+      (row) => ({
+        id: String(row.id),
+        sourceText: String(row.source_text || ''),
+        translatedText: String(row.translated_text || ''),
+        targetLanguageCode: String(row.target_language_code || ''),
+        targetLanguageName: String(row.target_language_name || ''),
+        provider: (row.provider as TranslationRecord['provider']) || 'gemini',
+        sourceContext: row.source_context ? String(row.source_context) : undefined,
+        createdAt: String(row.created_at || new Date().toISOString()),
+      })
+    );
+  } else {
+    cloudState.translations = [];
+  }
+
+  const langStates: Record<string, boolean> = {};
+  if (!languagesRes.error && Array.isArray(languagesRes.data)) {
+    for (const row of languagesRes.data as Array<Record<string, unknown>>) {
+      langStates[String(row.code)] = Boolean(row.enabled);
+    }
+  }
+  cloudState.languageStates = langStates;
+
+  cloudState.synced = true;
+  return profile;
+}
+
+// ============================================================================
+// Supabase Authentication Service
+// ============================================================================
+export const authService = {
+  isConfigured(): boolean {
+    return isSupabaseConfigured;
+  },
+
+  getConfigMessage(): string | null {
+    return supabaseConfigMessage;
+  },
+
+  getCachedSession(): AuthSessionInfo | null {
+    if (!cloudState.userId) return null;
+    return {
+      userId: cloudState.userId,
+      email: cloudState.profile?.email || '',
+      profile: cloudState.profile,
+    };
+  },
+
+  async restoreSession(): Promise<AuthSessionInfo | null> {
+    if (!supabase) {
+      resetCloudState();
+      return null;
+    }
+
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data.session?.user) {
+      resetCloudState();
+      return null;
+    }
+
+    const user = data.session.user;
+    const fullName =
+      typeof user.user_metadata?.full_name === 'string'
+        ? user.user_metadata.full_name
+        : undefined;
+    const profile = await syncCloudDataForUser(user.id, user.email || '', fullName);
+
+    return {
+      userId: user.id,
+      email: user.email || profile?.email || '',
+      profile,
+    };
+  },
+
+  async signUp(
+    email: string,
+    password: string,
+    fullName?: string
+  ): Promise<{
+    ok: boolean;
+    needsEmailConfirmation: boolean;
+    session: AuthSessionInfo | null;
+    message: string;
+  }> {
+    if (!supabase) {
+      return {
+        ok: false,
+        needsEmailConfirmation: false,
+        session: null,
+        message: supabaseConfigMessage || 'Supabase is not configured.',
+      };
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = (fullName || '').trim();
+
+    const { data, error } = await supabase.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: {
+        data: { full_name: cleanName },
+        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      },
+    });
+
+    if (error) {
+      return {
+        ok: false,
+        needsEmailConfirmation: false,
+        session: null,
+        message: error.message,
+      };
+    }
+
+    if (data.session?.user) {
+      const profile = await syncCloudDataForUser(
+        data.session.user.id,
+        data.session.user.email || cleanEmail,
+        cleanName
+      );
+      return {
+        ok: true,
+        needsEmailConfirmation: false,
+        session: {
+          userId: data.session.user.id,
+          email: data.session.user.email || cleanEmail,
+          profile,
+        },
+        message: 'Account created and signed in.',
+      };
+    }
+
+    return {
+      ok: true,
+      needsEmailConfirmation: true,
+      session: null,
+      message:
+        'Account created. Please check your email inbox to confirm your address, then sign in.',
+    };
+  },
+
+  async signIn(
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; session: AuthSessionInfo | null; message: string }> {
+    if (!supabase) {
+      return {
+        ok: false,
+        session: null,
+        message: supabaseConfigMessage || 'Supabase is not configured.',
+      };
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+
+    if (error || !data.session?.user) {
+      return {
+        ok: false,
+        session: null,
+        message: error?.message || 'Sign in failed. Check your email and password.',
+      };
+    }
+
+    const user = data.session.user;
+    const fullName =
+      typeof user.user_metadata?.full_name === 'string'
+        ? user.user_metadata.full_name
+        : undefined;
+    const profile = await syncCloudDataForUser(user.id, user.email || cleanEmail, fullName);
+
+    return {
+      ok: true,
+      session: {
+        userId: user.id,
+        email: user.email || cleanEmail,
+        profile,
+      },
+      message: 'Signed in successfully.',
+    };
+  },
+
+  async signOut(): Promise<void> {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    resetCloudState();
+  },
+};
+
+// ============================================================================
+// Security & File Sanitization Helpers
+// ============================================================================
+export function sanitizeFileName(rawName: string): string {
+  const base = rawName.split(/[/\\]/).pop() || 'untitled-book';
+  return base
+    .replace(/[\u0000-\u001F\u007F<>:"|?*]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+}
+
+function sanitizeStorageKeySegment(rawName: string): string {
+  return sanitizeFileName(rawName)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 100);
+}
+
+function getMimeTypeForExt(ext: string): string {
+  if (ext === '.epub') return 'application/epub+zip';
+  if (ext === '.pdf') return 'application/pdf';
+  return 'text/plain';
+}
+
+export function sanitizePlainTextContent(text: string): string {
+  return text
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function splitTxtIntoChapters(text: string, fallbackTitle: string): Chapter[] {
+  const cleaned = sanitizePlainTextContent(text);
+  if (!cleaned) {
+    throw new Error('The uploaded TXT file is empty.');
+  }
+
+  const chapterPattern = /(?:^|\n)(chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)[^\n]*)/gi;
+  const matches = Array.from(cleaned.matchAll(chapterPattern));
+
+  if (matches.length >= 2) {
+    const chapters: Chapter[] = [];
+    for (let i = 0; i < matches.length; i++) {
+      const start = matches[i].index ?? 0;
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? cleaned.length) : cleaned.length;
+      const chunk = cleaned.slice(start, end).trim();
+      const firstLineEnd = chunk.indexOf('\n');
+      const heading = firstLineEnd > 0 ? chunk.slice(0, firstLineEnd).trim() : matches[i][1].trim();
+      const body = firstLineEnd > 0 ? chunk.slice(firstLineEnd + 1).trim() : chunk;
+      if (body.length > 0) {
+        chapters.push({
+          id: createId(),
+          title: heading.slice(0, 100),
+          content: body,
+          orderIndex: chapters.length,
+        });
+      }
+    }
+    if (chapters.length > 0) return chapters;
+  }
+
+  const paragraphs = cleaned.split(/\n{2,}/);
+  const sections: Chapter[] = [];
+  let buffer = '';
+  let idx = 0;
+
+  for (const para of paragraphs) {
+    if (buffer.length + para.length > 6000 && buffer.length > 0) {
+      sections.push({
+        id: createId(),
+        title: idx === 0 ? `${fallbackTitle} (Part 1)` : `Part ${idx + 1}`,
+        content: buffer.trim(),
+        orderIndex: idx,
+      });
+      idx++;
+      buffer = para;
+    } else {
+      buffer = buffer ? `${buffer}\n\n${para}` : para;
+    }
+  }
+  if (buffer.trim()) {
+    sections.push({
+      id: createId(),
+      title: sections.length === 0 ? 'Full Text' : `Part ${idx + 1}`,
+      content: buffer.trim(),
+      orderIndex: idx,
+    });
+  }
+
+  return sections;
+}
+
+// ============================================================================
+// Book & Library Operations
+// ============================================================================
+export const bookService = {
+  listBooks(): Book[] {
+    return getAdapter().getBooks();
+  },
+
+  getBookById(id: string): Book | undefined {
+    return getAdapter().getBooks().find((b) => b.id === id);
+  },
+
+  async importBookFile(file: File): Promise<Book> {
+    const cleanName = sanitizeFileName(file.name);
+    const lower = cleanName.toLowerCase();
+    const ext = ALLOWED_EXTENSIONS.find((e) => lower.endsWith(e));
+
+    if (!ext) {
+      throw new Error(
+        `Unsupported file format "${cleanName}". Please upload an EPUB, PDF, or TXT file.`
+      );
+    }
+
+    if (file.size === 0) {
+      throw new Error('The selected file is empty (0 bytes).');
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new Error(
+        `File exceeds the 50 MB browser limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`
+      );
+    }
+
+    const baseTitle =
+      cleanName.replace(/\.(epub|pdf|txt)$/i, '').replace(/[_-]+/g, ' ').trim() ||
+      'Untitled Book';
+    const variants: Array<Book['coverVariant']> = ['blue', 'purple', 'orange', 'indigo'];
+    const coverVariant = variants[Math.floor(Math.random() * variants.length)];
+
+    let title = baseTitle;
+    let author = 'Local Upload';
+    let description = 'Imported from device.';
+    let chapters: Chapter[] = [];
+    let format: Book['format'] = 'txt';
+
+    if (ext === '.epub') {
+      format = 'epub';
+      const { parseEpubFile } = await import('./parsers/epubParser');
+      const parsed = await parseEpubFile(file, baseTitle);
+      title = parsed.title;
+      author = parsed.author;
+      description = parsed.description;
+      chapters = parsed.chapters;
+    } else if (ext === '.pdf') {
+      format = 'pdf';
+      const { parsePdfFile } = await import('./parsers/pdfParser');
+      const parsed = await parsePdfFile(file, baseTitle);
+      title = parsed.title;
+      author = parsed.author;
+      description = parsed.description;
+      chapters = parsed.chapters;
+    } else {
+      format = 'txt';
+      const rawText = await file.text();
+      chapters = splitTxtIntoChapters(rawText, baseTitle);
+      description = `Imported TXT document (${chapters.length} ${
+        chapters.length === 1 ? 'section' : 'sections'
+      }).`;
+    }
+
+    const bookId = createId();
+    const nowIso = new Date().toISOString();
+
+    // Cloud persistence when signed into Supabase
+    if (isCloudSyncActive() && supabase && cloudState.userId) {
+      const userId = cloudState.userId;
+      const safeKey = sanitizeStorageKeySegment(cleanName) || `book${ext}`;
+      const storagePath = `${userId}/${bookId}/${safeKey}`;
+      const contentType = getMimeTypeForExt(ext);
+
+      const { error: uploadErr } = await supabase.storage
+        .from('ebooks')
+        .upload(storagePath, file, {
+          contentType,
+          upsert: false,
+        });
+
+      if (uploadErr) {
+        throw new Error(`Supabase Storage upload failed: ${uploadErr.message}`);
+      }
+
+      const { error: bookErr } = await supabase.from('books').insert({
+        id: bookId,
+        user_id: userId,
+        title,
+        author,
+        format,
+        language: 'Detected from file',
+        description,
+        cover_variant: coverVariant,
+        featured: false,
+        is_public_domain: false,
+        file_size_bytes: file.size,
+        storage_path: storagePath,
+      });
+
+      if (bookErr) {
+        await supabase.storage.from('ebooks').remove([storagePath]);
+        throw new Error(`Database save failed: ${bookErr.message}`);
+      }
+
+      const chapterRows = chapters.map((ch, idx) => ({
+        book_id: bookId,
+        title: ch.title,
+        content: ch.content,
+        order_index: idx,
+      }));
+
+      const { data: savedChapters, error: chErr } = await supabase
+        .from('chapters')
+        .insert(chapterRows)
+        .select('*')
+        .order('order_index', { ascending: true });
+
+      if (chErr) {
+        await supabase.from('books').delete().eq('id', bookId);
+        await supabase.storage.from('ebooks').remove([storagePath]);
+        throw new Error(`Failed to save chapters: ${chErr.message}`);
+      }
+
+      const cloudChapters: Chapter[] = Array.isArray(savedChapters)
+        ? (savedChapters as Array<Record<string, unknown>>).map((row) => ({
+            id: String(row.id),
+            title: String(row.title),
+            content: String(row.content),
+            orderIndex: Number(row.order_index ?? 0),
+          }))
+        : chapters;
+
+      const newBook: Book = {
+        id: bookId,
+        userId,
+        title,
+        author,
+        format,
+        language: 'Detected from file',
+        description,
+        coverVariant,
+        featured: false,
+        isPublicDomain: false,
+        chapters: cloudChapters,
+        createdAt: nowIso,
+        fileSizeBytes: file.size,
+        storagePath,
+      };
+
+      const adapter = getAdapter();
+      adapter.saveBooks([newBook, ...adapter.getBooks()]);
+      return newBook;
+    }
+
+    // Guest / offline localStorage fallback
+    const newBook: Book = {
+      id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      author,
+      format,
+      language: 'Detected from file',
+      description,
+      coverVariant,
+      featured: false,
+      isPublicDomain: false,
+      chapters,
+      createdAt: nowIso,
+      fileSizeBytes: file.size,
+    };
+
+    const adapter = getAdapter();
+    adapter.saveBooks([newBook, ...adapter.getBooks()]);
+    return newBook;
+  },
+
+  async deleteBook(bookId: string): Promise<Book[]> {
+    const adapter = getAdapter();
+    const target = adapter.getBooks().find((b) => b.id === bookId);
+
+    if (isCloudSyncActive() && supabase && isUuid(bookId)) {
+      if (target?.storagePath) {
+        await supabase.storage.from('ebooks').remove([target.storagePath]);
+      }
+      const { error } = await supabase.from('books').delete().eq('id', bookId);
+      if (error) {
+        throw new Error(`Could not delete book: ${error.message}`);
+      }
+    }
+
+    const updated = adapter.getBooks().filter((b) => b.id !== bookId);
+    adapter.saveBooks(updated);
+    const bookmarks = adapter.getBookmarks().filter((bm) => bm.bookId !== bookId);
+    adapter.saveBookmarks(bookmarks);
+    return updated;
+  },
+
+  async toggleFeatured(bookId: string): Promise<Book[]> {
+    const adapter = getAdapter();
+    const target = adapter.getBooks().find((b) => b.id === bookId);
+    if (!target) return adapter.getBooks();
+    const nextFeatured = !target.featured;
+
+    if (isCloudSyncActive() && supabase && isUuid(bookId)) {
+      const { error } = await supabase
+        .from('books')
+        .update({ featured: nextFeatured })
+        .eq('id', bookId);
+      if (error) {
+        throw new Error(`Could not update featured state: ${error.message}`);
+      }
+    }
+
+    const updated = adapter.getBooks().map((b) =>
+      b.id === bookId ? { ...b, featured: nextFeatured } : b
+    );
+    adapter.saveBooks(updated);
+    return updated;
+  },
+
+  getProgress(bookId: string): ReadingProgress | undefined {
+    return getAdapter().getProgressMap()[bookId];
+  },
+
+  getAllProgress(): Record<string, ReadingProgress> {
+    return getAdapter().getProgressMap();
+  },
+
+  saveProgress(progress: ReadingProgress): void {
+    getAdapter().saveProgress(progress);
+  },
+
+  getBookmarks(bookId?: string): Bookmark[] {
+    const all = getAdapter().getBookmarks();
+    return bookId ? all.filter((b) => b.bookId === bookId) : all;
+  },
+
+  addBookmark(bookmark: Omit<Bookmark, 'id' | 'createdAt'>): Bookmark[] {
+    const adapter = getAdapter();
+    const entry: Bookmark = {
+      ...bookmark,
+      id: createId(),
+      createdAt: new Date().toISOString(),
+    };
+    const next = [entry, ...adapter.getBookmarks()];
+    adapter.saveBookmarks(next);
+
+    if (isCloudSyncActive() && supabase && cloudState.userId && isUuid(bookmark.bookId)) {
+      void supabase.from('bookmarks').insert({
+        id: entry.id,
+        user_id: cloudState.userId,
+        book_id: bookmark.bookId,
+        chapter_index: bookmark.chapterIndex,
+        chapter_title: bookmark.chapterTitle,
+        excerpt: bookmark.excerpt,
+        note: bookmark.note ?? null,
+      });
+    }
+
+    return next;
+  },
+
+  removeBookmark(bookmarkId: string): Bookmark[] {
+    const adapter = getAdapter();
+    const next = adapter.getBookmarks().filter((b) => b.id !== bookmarkId);
+    adapter.saveBookmarks(next);
+
+    if (isCloudSyncActive() && supabase && cloudState.userId && isUuid(bookmarkId)) {
+      void supabase
+        .from('bookmarks')
+        .delete()
+        .eq('id', bookmarkId)
+        .eq('user_id', cloudState.userId);
+    }
+
+    return next;
+  },
+};
+
+// ============================================================================
+// Web Speech API (TTS) Service
+// ============================================================================
+export function splitIntoSentences(text: string): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const parts = cleaned.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g);
+  return (parts || [cleaned]).map((s) => s.trim()).filter(Boolean);
+}
+
+export const ttsService = {
+  isSupported(): boolean {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  },
+
+  getDeviceVoices(): SpeechSynthesisVoice[] {
+    if (!this.isSupported()) return [];
+    return window.speechSynthesis.getVoices();
+  },
+
+  findVoiceForLanguage(bcp47: string, preferredURI?: string): SpeechSynthesisVoice | undefined {
+    const voices = this.getDeviceVoices();
+    if (voices.length === 0) return undefined;
+    if (preferredURI) {
+      const exact = voices.find((v) => v.voiceURI === preferredURI);
+      if (exact) return exact;
+    }
+    const langPrefix = bcp47.split('-')[0].toLowerCase();
+    return (
+      voices.find((v) => v.lang.toLowerCase() === bcp47.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
+      voices[0]
+    );
+  },
+
+  stop(): void {
+    if (!this.isSupported()) return;
+    window.speechSynthesis.cancel();
+  },
+
+  pause(): void {
+    if (!this.isSupported()) return;
+    window.speechSynthesis.pause();
+  },
+
+  resume(): void {
+    if (!this.isSupported()) return;
+    window.speechSynthesis.resume();
+  },
+
+  speakText(
+    text: string,
+    options: {
+      voiceURI?: string;
+      lang?: string;
+      rate?: number;
+      pitch?: number;
+      onStart?: () => void;
+      onEnd?: () => void;
+      onError?: (reason: string) => void;
+    }
+  ): void {
+    if (!this.isSupported()) {
+      options.onError?.('Web Speech API is not supported in this browser.');
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voices = this.getDeviceVoices();
+
+    if (options.voiceURI) {
+      const selected = voices.find((v) => v.voiceURI === options.voiceURI);
+      if (selected) utterance.voice = selected;
+    } else if (options.lang) {
+      const matched = this.findVoiceForLanguage(options.lang);
+      if (matched) utterance.voice = matched;
+    }
+
+    if (options.lang) utterance.lang = options.lang;
+    utterance.rate = Math.min(2.0, Math.max(0.5, options.rate ?? 1.0));
+    utterance.pitch = Math.min(1.5, Math.max(0.5, options.pitch ?? 1.0));
+
+    utterance.onstart = () => options.onStart?.();
+    utterance.onend = () => options.onEnd?.();
+    utterance.onerror = (ev) => {
+      if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+      options.onError?.(`Speech synthesis error: ${ev.error || 'unknown device audio failure'}`);
+    };
+
+    window.speechSynthesis.speak(utterance);
+  },
+};
+
+// ============================================================================
+// Translation Service (BYOK Gemini + Optional Groq / OpenRouter Fallback)
+// ============================================================================
+export interface TranslationResult {
+  ok: true;
+  translatedText: string;
+  provider: 'gemini' | 'groq' | 'openrouter';
+  record: TranslationRecord;
+}
+
+export interface TranslationError {
+  ok: false;
+  errorCode: 'MISSING_KEY' | 'OFFLINE' | 'AUTH_ERROR' | 'QUOTA_ERROR' | 'API_ERROR' | 'EMPTY_INPUT';
+  message: string;
+}
+
+export const translationService = {
+  getLanguages(includeDisabled = false): LanguageOption[] {
+    const states = getAdapter().getLanguageStates();
+    return WORLD_LANGUAGES.map((lang) => ({
+      ...lang,
+      enabled: states[lang.code] !== undefined ? states[lang.code] : true,
+    })).filter((l) => (includeDisabled ? true : l.enabled !== false));
+  },
+
+  async toggleLanguage(code: string): Promise<LanguageOption[]> {
+    const adapter = getAdapter();
+    const states = { ...adapter.getLanguageStates() };
+    const current = states[code] !== undefined ? states[code] : true;
+    const nextEnabled = !current;
+    const langMeta = WORLD_LANGUAGES.find((l) => l.code === code);
+
+    if (isCloudSyncActive() && supabase && langMeta) {
+      const { error } = await supabase.from('languages').upsert(
+        {
+          code: langMeta.code,
+          name: langMeta.name,
+          native_name: langMeta.nativeName,
+          bcp47: langMeta.bcp47,
+          lang_group: langMeta.group,
+          enabled: nextEnabled,
+        },
+        { onConflict: 'code' }
+      );
+      if (error) {
+        throw new Error(`Could not update language registry: ${error.message}`);
+      }
+    }
+
+    states[code] = nextEnabled;
+    adapter.saveLanguageStates(states);
+    return this.getLanguages(true);
+  },
+
+  getHistory(): TranslationRecord[] {
+    return getAdapter().getTranslations();
+  },
+
+  clearHistory(): void {
+    const adapter = getAdapter();
+    adapter.saveTranslations([]);
+    if (isCloudSyncActive() && supabase && cloudState.userId) {
+      void supabase.from('translations').delete().eq('user_id', cloudState.userId);
+    }
+  },
+
+  async translateText(
+    sourceText: string,
+    targetLang: LanguageOption,
+    sourceContext?: string
+  ): Promise<TranslationResult | TranslationError> {
+    const trimmed = sourceText.trim();
+    if (!trimmed) {
+      return {
+        ok: false,
+        errorCode: 'EMPTY_INPUT',
+        message: 'Please enter or select text to translate.',
+      };
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        ok: false,
+        errorCode: 'OFFLINE',
+        message: 'You are currently offline. Live translation requires an internet connection.',
+      };
+    }
+
+    const settings = getAdapter().getSettings();
+    const { geminiKey, groqKey, openrouterKey, preferredProvider } = settings.apiKeys;
+
+    const cleanGemini = geminiKey.trim();
+    const cleanGroq = groqKey.trim();
+    const cleanOpenRouter = openrouterKey.trim();
+
+    if (!cleanGemini && !cleanGroq && !cleanOpenRouter) {
+      return {
+        ok: false,
+        errorCode: 'MISSING_KEY',
+        message:
+          'No API key configured. Paste your free Google Gemini API key (or optional Groq / OpenRouter key) in Settings to run real translations.',
+      };
+    }
+
+    const order: Array<'gemini' | 'groq' | 'openrouter'> = [
+      preferredProvider,
+      'gemini',
+      'groq',
+      'openrouter',
+    ].filter((v, i, a) => a.indexOf(v) === i) as Array<'gemini' | 'groq' | 'openrouter'>;
+
+    let lastError: TranslationError | null = null;
+
+    for (const provider of order) {
+      if (provider === 'gemini' && cleanGemini) {
+        const res = await this.callGeminiDirect(trimmed, targetLang, cleanGemini);
+        if (res.ok) {
+          const record = this.saveRecord(trimmed, res.text, targetLang, 'gemini', sourceContext);
+          return { ok: true, translatedText: res.text, provider: 'gemini', record };
+        }
+        lastError = res.error;
+      }
+
+      if (provider === 'groq' && cleanGroq) {
+        const res = await this.callOpenAICompatible(
+          'https://api.groq.com/openai/v1/chat/completions',
+          'llama-3.3-70b-versatile',
+          cleanGroq,
+          trimmed,
+          targetLang
+        );
+        if (res.ok) {
+          const record = this.saveRecord(trimmed, res.text, targetLang, 'groq', sourceContext);
+          return { ok: true, translatedText: res.text, provider: 'groq', record };
+        }
+        lastError = res.error;
+      }
+
+      if (provider === 'openrouter' && cleanOpenRouter) {
+        const res = await this.callOpenAICompatible(
+          'https://openrouter.ai/api/v1/chat/completions',
+          'google/gemini-2.0-flash-001',
+          cleanOpenRouter,
+          trimmed,
+          targetLang
+        );
+        if (res.ok) {
+          const record = this.saveRecord(trimmed, res.text, targetLang, 'openrouter', sourceContext);
+          return { ok: true, translatedText: res.text, provider: 'openrouter', record };
+        }
+        lastError = res.error;
+      }
+    }
+
+    return (
+      lastError || {
+        ok: false,
+        errorCode: 'API_ERROR',
+        message: 'Translation failed across configured providers.',
+      }
+    );
+  },
+
+  saveRecord(
+    sourceText: string,
+    translatedText: string,
+    targetLang: LanguageOption,
+    provider: 'gemini' | 'groq' | 'openrouter',
+    sourceContext?: string
+  ): TranslationRecord {
+    const adapter = getAdapter();
+    const record: TranslationRecord = {
+      id: createId(),
+      sourceText: sourceText.slice(0, 1200),
+      translatedText,
+      targetLanguageCode: targetLang.code,
+      targetLanguageName: targetLang.name,
+      provider,
+      sourceContext,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [record, ...adapter.getTranslations()].slice(0, 50);
+    adapter.saveTranslations(next);
+
+    if (isCloudSyncActive() && supabase && cloudState.userId) {
+      void supabase.from('translations').insert({
+        id: record.id,
+        user_id: cloudState.userId,
+        source_text: record.sourceText,
+        translated_text: record.translatedText,
+        target_language_code: record.targetLanguageCode,
+        target_language_name: record.targetLanguageName,
+        provider: record.provider,
+        source_context: record.sourceContext ?? null,
+      });
+    }
+
+    return record;
+  },
+
+  async callGeminiDirect(
+    text: string,
+    targetLang: LanguageOption,
+    apiKey: string
+  ): Promise<{ ok: true; text: string } | { ok: false; error: TranslationError }> {
+    const systemPrompt = `You are a precise literary and scripture translator. Translate the provided text accurately into ${targetLang.name} (${targetLang.nativeName}), preserving tone, paragraph breaks, and natural phrasing. Output ONLY the translated text without commentary or markdown fences.`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text }] }],
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({}));
+        const msg = errBody?.error?.message || `HTTP ${response.status}`;
+        if (response.status === 400 || response.status === 401 || response.status === 403) {
+          return {
+            ok: false,
+            error: {
+              ok: false,
+              errorCode: 'AUTH_ERROR',
+              message: `Gemini rejected the API key (${msg}). Please verify your key in Settings.`,
+            },
+          };
+        }
+        if (response.status === 429) {
+          return {
+            ok: false,
+            error: {
+              ok: false,
+              errorCode: 'QUOTA_ERROR',
+              message: 'Gemini API rate limit or quota reached (429). Wait a moment or add an optional fallback key.',
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: { ok: false, errorCode: 'API_ERROR', message: `Gemini error: ${msg}` },
+        };
+      }
+
+      const data = await response.json();
+      const translated = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!translated) {
+        return {
+          ok: false,
+          error: { ok: false, errorCode: 'API_ERROR', message: 'Gemini returned an empty translation.' },
+        };
+      }
+      return { ok: true, text: translated };
+    } catch (err) {
+      return {
+        ok: false,
+        error: {
+          ok: false,
+          errorCode: 'API_ERROR',
+          message: err instanceof Error ? err.message : 'Network error calling Gemini API.',
+        },
+      };
+    }
+  },
+
+  async callOpenAICompatible(
+    url: string,
+    model: string,
+    apiKey: string,
+    text: string,
+    targetLang: LanguageOption
+  ): Promise<{ ok: true; text: string } | { ok: false; error: TranslationError }> {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content: `Translate the user's text accurately into ${targetLang.name} (${targetLang.nativeName}). Preserve tone and paragraph breaks. Return ONLY the translated text.`,
+            },
+            { role: 'user', content: text },
+          ],
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => ({}));
+        const msg = errBody?.error?.message || `HTTP ${response.status}`;
+        return {
+          ok: false,
+          error: {
+            ok: false,
+            errorCode: response.status === 401 || response.status === 403 ? 'AUTH_ERROR' : 'API_ERROR',
+            message: `Fallback provider error (${msg}).`,
+          },
+        };
+      }
+
+      const data = await response.json();
+      const translated = data?.choices?.[0]?.message?.content?.trim();
+      if (!translated) {
+        return {
+          ok: false,
+          error: { ok: false, errorCode: 'API_ERROR', message: 'Provider returned empty translation.' },
+        };
+      }
+      return { ok: true, text: translated };
+    } catch (err) {
+      return {
+        ok: false,
+        error: {
+          ok: false,
+          errorCode: 'API_ERROR',
+          message: err instanceof Error ? err.message : 'Network error calling fallback provider.',
+        },
+      };
+    }
+  },
+};
+
+// ============================================================================
+// Public-Domain Bible Service (KJV & WEB only)
+// ============================================================================
+export const bibleService = {
+  async fetchChapter(
+    translation: BibleTranslationId,
+    bookName: string,
+    chapter: number
+  ): Promise<BibleChapterData> {
+    const cacheKey = `${translation}:${bookName.toLowerCase()}:${chapter}`;
+    const cache = safeReadJSON<Record<string, BibleChapterData>>(STORAGE_KEYS.BIBLE_CACHE, {});
+    if (cache[cacheKey]) {
+      return { ...cache[cacheKey], source: 'cached' };
+    }
+
+    const bundled = getBundledChapter(translation, bookName, chapter);
+    if (bundled) {
+      return bundled;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(
+        `${bookName} ${chapter} (${translation.toUpperCase()}) is not in offline cache. Connect to the internet once to download and cache it.`
+      );
+    }
+
+    const baseUrl =
+      (import.meta.env.VITE_BIBLE_API_URL as string | undefined)?.trim() ||
+      'https://bible-api.com';
+    const query = encodeURIComponent(`${bookName} ${chapter}`);
+    const url = `${baseUrl.replace(/\/+$/, '')}/${query}?translation=${translation}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Could not load ${bookName} ${chapter} (${res.status}).`);
+    }
+    const json = await res.json();
+    if (!Array.isArray(json.verses) || json.verses.length === 0) {
+      throw new Error(`No verses returned for ${bookName} ${chapter}.`);
+    }
+
+    const meta = BIBLE_VERSIONS[translation];
+    const chapterData: BibleChapterData = {
+      translationId: translation,
+      translationName: meta.name,
+      publicDomainNotice: meta.publicDomainNotice,
+      book: bookName,
+      chapter,
+      verses: json.verses.map((v: { verse: number; text: string }) => ({
+        book: bookName,
+        chapter,
+        verse: v.verse,
+        text: String(v.text || '').replace(/\s+/g, ' ').trim(),
+      })),
+      source: 'api',
+    };
+
+    cache[cacheKey] = chapterData;
+    safeWriteJSON(STORAGE_KEYS.BIBLE_CACHE, cache);
+    return chapterData;
+  },
+};
+
+// ============================================================================
+// Settings, Export/Import & Admin Service
+// ============================================================================
+export const settingsService = {
+  getSettings(): AppSettings {
+    return getAdapter().getSettings();
+  },
+
+  saveSettings(settings: AppSettings): void {
+    getAdapter().saveSettings(settings);
+  },
+
+  exportAllData(includeKeys = false): string {
+    const adapter = getAdapter();
+    const settings = adapter.getSettings();
+    const sanitizedSettings: AppSettings = includeKeys
+      ? settings
+      : {
+          ...settings,
+          apiKeys: {
+            ...settings.apiKeys,
+            geminiKey: '',
+            groqKey: '',
+            openrouterKey: '',
+          },
+        };
+
+    return JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        app: 'VoxLingua',
+        version: 1,
+        books: adapter.getBooks(),
+        progress: adapter.getProgressMap(),
+        bookmarks: adapter.getBookmarks(),
+        translations: adapter.getTranslations(),
+        settings: sanitizedSettings,
+      },
+      null,
+      2
+    );
+  },
+
+  importData(jsonText: string): { booksImported: number; bookmarksImported: number } {
+    const adapter = getAdapter();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      throw new Error('Invalid JSON backup file.');
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Backup file has an unexpected structure.');
+    }
+
+    const data = parsed as Record<string, unknown>;
+    if (!Array.isArray(data.books)) {
+      throw new Error('Backup file is missing a valid books array.');
+    }
+
+    const validBooks = data.books.filter(
+      (b): b is Book =>
+        typeof b === 'object' &&
+        b !== null &&
+        typeof (b as Book).id === 'string' &&
+        typeof (b as Book).title === 'string' &&
+        Array.isArray((b as Book).chapters)
+    );
+
+    adapter.saveBooks(validBooks);
+
+    let bookmarksImported = 0;
+    if (Array.isArray(data.bookmarks)) {
+      const validBookmarks = data.bookmarks.filter(
+        (bm): bm is Bookmark =>
+          typeof bm === 'object' && bm !== null && typeof (bm as Bookmark).id === 'string'
+      );
+      adapter.saveBookmarks(validBookmarks);
+      bookmarksImported = validBookmarks.length;
+    }
+
+    if (data.progress && typeof data.progress === 'object') {
+      Object.values(data.progress as Record<string, ReadingProgress>).forEach((p) => {
+        if (p && typeof p.bookId === 'string') adapter.saveProgress(p);
+      });
+    }
+
+    if (Array.isArray(data.translations)) {
+      adapter.saveTranslations(data.translations as TranslationRecord[]);
+    }
+
+    return { booksImported: validBooks.length, bookmarksImported };
+  },
+
+  clearAllData(): void {
+    getAdapter().clearAll();
+  },
+
+  recordListeningSeconds(seconds: number): void {
+    if (seconds > 0) {
+      getAdapter().addListenMinutes(seconds / 60);
+    }
+  },
+};
+
+export const adminService = {
+  async fetchUsers(): Promise<UserProfile[]> {
+    if (!supabase || !isCloudSyncActive()) return [];
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new Error(`Could not load user profiles: ${error.message}`);
+    }
+    return (data || []).map((row) => mapProfileRow(row as Record<string, unknown>));
+  },
+
+  async setUserRole(userId: string, nextRole: UserRole): Promise<UserProfile> {
+    if (!supabase || !isCloudSyncActive()) {
+      throw new Error('Admin role updates require an active Supabase admin session.');
+    }
+    const { data, error } = await supabase
+      .from('profiles')
+      .update({ role: nextRole })
+      .eq('id', userId)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Could not update user role.');
+    }
+    return mapProfileRow(data as Record<string, unknown>);
+  },
+
+  getUsageMetrics(): UsageMetrics {
+    const adapter = getAdapter();
+    const books = adapter.getBooks();
+    const totalChapters = books.reduce((sum, b) => sum + b.chapters.length, 0);
+    const langs = translationService.getLanguages(false);
+    return {
+      totalBooks: books.length,
+      totalChapters,
+      totalBookmarks: adapter.getBookmarks().length,
+      totalTranslations: adapter.getTranslations().length,
+      estimatedListeningMinutes: adapter.getListenMinutes(),
+      activeLanguagesCount: langs.length,
+    };
+  },
+};
