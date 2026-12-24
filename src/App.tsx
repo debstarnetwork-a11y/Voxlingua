@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { BookOpen, Loader2, LogIn, Menu, Shield, User, X } from 'lucide-react';
+import { BookOpen, Loader2, LogIn, Menu, User, X } from 'lucide-react';
 import { AuthPanel } from './components/AuthPanel';
 import { BrandMark } from './components/BrandMark';
 import { HomeView } from './components/HomeView';
@@ -268,19 +268,17 @@ export default function App() {
                 </button>
               );
             })}
-            {session?.profile?.role === 'admin' && (
-              <button
-                type="button"
-                onClick={() => navigateTo('admin')}
-                className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-                  route === 'admin'
-                    ? 'border-purple-700 text-purple-800 font-semibold'
-                    : 'border-transparent hover:text-purple-700 hover:border-purple-300'
-                }`}
-              >
-                Admin
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => navigateTo('admin')}
+              className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                route === 'admin'
+                  ? 'border-purple-700 text-purple-800 font-semibold'
+                  : 'border-transparent hover:text-purple-700 hover:border-purple-300'
+              }`}
+            >
+              Admin Console
+            </button>
           </nav>
 
           {/* Zone 3: Account + Primary Action + Mobile Drawer Button */}
@@ -362,18 +360,6 @@ export default function App() {
                 {item.label}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => navigateTo('admin')}
-              className={`flex items-center gap-2 w-full text-left rounded-lg px-3 py-2 text-sm font-medium ${
-                route === 'admin'
-                  ? 'bg-purple-50 text-purple-800 font-semibold'
-                  : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <Shield className="h-4 w-4" aria-hidden="true" />
-              Admin Console
-            </button>
             <div className="pt-2 border-t border-slate-100">
               {session ? (
                 <div className="flex items-center justify-between px-3 py-2 text-xs text-slate-600">

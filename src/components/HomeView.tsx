@@ -7,7 +7,6 @@ import {
   Headphones,
   Languages,
   Play,
-  ShieldCheck,
   Square,
   Upload,
 } from 'lucide-react';
@@ -509,15 +508,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* FOOTER */}
       <footer className="border-t-2 border-orange-500 bg-blue-950 text-white">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-            <div>
-              <BrandMark variant="footer-dark" size="sm" />
-              <p className="mt-3 text-xs text-blue-200">
-                Built with Supabase cloud sync, privacy-first BYOK AI translation, and local fallback by{' '}
-                <span className="font-semibold text-white">Deb Angel Digital</span>.
-              </p>
-            </div>
+            <BrandMark variant="footer-dark" size="sm" />
 
             <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-blue-100">
               <button type="button" onClick={() => onNavigate('library')} className="hover:text-orange-400 transition-colors">
@@ -535,17 +528,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <button type="button" onClick={() => onNavigate('settings')} className="hover:text-orange-400 transition-colors">
                 Settings
               </button>
-              <button type="button" onClick={() => onNavigate('admin')} className="hover:text-orange-400 transition-colors">
-                Admin
+              <button type="button" onClick={() => onNavigate('admin')} className="hidden md:inline-block hover:text-orange-400 transition-colors">
+                Admin Console
               </button>
             </nav>
           </div>
 
-          <div className="mt-6 pt-6 border-t border-blue-900 flex flex-wrap items-center justify-between gap-4 text-xs text-blue-200">
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-orange-400" aria-hidden="true" />
-              Client-side EPUB/PDF parsing · Per-user RLS &amp; Storage isolation
-            </span>
+          <div className="mt-6 pt-6 border-t border-blue-900 flex items-center justify-end text-xs text-blue-200">
             <span>© {new Date().getFullYear()} VoxLingua · Deb Angel Digital</span>
           </div>
         </div>
