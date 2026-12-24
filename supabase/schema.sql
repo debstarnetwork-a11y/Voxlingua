@@ -401,38 +401,38 @@ insert into public.books (
 )
 values
   (
-    'pd-meditations',
-    'Meditations',
-    'Marcus Aurelius (Trans. George Long)',
-    'builtin',
-    'English',
-    'Personal reflections of Roman Emperor Marcus Aurelius on Stoic philosophy, resilience, clarity of mind, and service to humanity. Public Domain.',
-    'blue',
-    'https://i.postimg.cc/rK82FySR/Meditations-A-Roman-Sage-at-Sunset.png',
+    $seed$pd-meditations$seed$,
+    $seed$Meditations$seed$,
+    $seed$Marcus Aurelius (Trans. George Long)$seed$,
+    $seed$builtin$seed$,
+    $seed$English$seed$,
+    $seed$Personal reflections of Roman Emperor Marcus Aurelius on Stoic philosophy, resilience, clarity of mind, and service to humanity. Public Domain.$seed$,
+    $seed$blue$seed$,
+    $seed$https://i.postimg.cc/rK82FySR/Meditations-A-Roman-Sage-at-Sunset.png$seed$,
     true,
     true
   ),
   (
-    'pd-aesop',
-    'Aesop''s Fables',
-    'Aesop (Classic Public Domain Edition)',
-    'builtin',
-    'English',
-    'Timeless short moral tales shared across continents and translated into hundreds of languages for listeners of every age. Public Domain.',
-    'orange',
-    'https://i.postimg.cc/MfYkbg87/Aesop-s-Fables-Classic-Animal-Tales.png',
+    $seed$pd-aesop$seed$,
+    $seed$Aesop's Fables$seed$,
+    $seed$Aesop (Classic Public Domain Edition)$seed$,
+    $seed$builtin$seed$,
+    $seed$English$seed$,
+    $seed$Timeless short moral tales shared across continents and translated into hundreds of languages for listeners of every age. Public Domain.$seed$,
+    $seed$orange$seed$,
+    $seed$https://i.postimg.cc/MfYkbg87/Aesop-s-Fables-Classic-Animal-Tales.png$seed$,
     true,
     true
   ),
   (
-    'pd-art-of-war',
-    'The Art of War',
-    'Sun Tzu (Trans. Lionel Giles)',
-    'builtin',
-    'English',
-    'Classical Chinese treatise on strategy, foresight, adaptability, and preparation. Translated into English in the Public Domain.',
-    'purple',
-    'https://i.postimg.cc/CdCVgnfC/The-Art-of-War-Timeless-Strategy.png',
+    $seed$pd-art-of-war$seed$,
+    $seed$The Art of War$seed$,
+    $seed$Sun Tzu (Trans. Lionel Giles)$seed$,
+    $seed$builtin$seed$,
+    $seed$English$seed$,
+    $seed$Classical Chinese treatise on strategy, foresight, adaptability, and preparation. Translated into English in the Public Domain.$seed$,
+    $seed$purple$seed$,
+    $seed$https://i.postimg.cc/CdCVgnfC/The-Art-of-War-Timeless-Strategy.png$seed$,
     true,
     true
   )
@@ -443,14 +443,74 @@ select b.id, v.title, v.content, v.order_index
 from public.books b
 join (
   values
-    ('pd-meditations', 'Book I: Debts and Lessons', 'From my grandfather Verus I learned good morals and the government of my temper. From the reputation and remembrance of my father, modesty and a manly character. From my mother, piety and beneficence, and abstinence, not only from evil deeds, but even from evil thoughts; and further, simplicity in my way of living, far removed from the habits of the rich.' || E'\n\n' || 'From my governor, to be neither of the green nor of the blue party at the games in the Circus, nor a partisan either of the Parmularius or the Scutarius at the gladiators fights; from him too I learned endurance of labor, and to want little, and to work with my own hands, and not to meddle with other people affairs, and not to be ready to listen to slander.', 0),
-    ('pd-meditations', 'Book II: On Morning Resolve', 'Begin the morning by saying to yourself, I shall meet with the busybody, the ungrateful, arrogant, deceitful, envious, unsocial. All these things happen to them by reason of their ignorance of what is good and evil. But I who have seen the nature of the good that it is beautiful, and of the bad that it is ugly, and the nature of him who does wrong, that it is akin to me, not only of the same blood or seed, but that it participates in the same intelligence and the same portion of the divinity, I can neither be injured by any of them, for no one can fix on me what is ugly, nor can I be angry with my kinsman, nor hate him.' || E'\n\n' || 'We are made for cooperation, like feet, like hands, like eyelids, like the rows of the upper and lower teeth. To act against one another then is contrary to nature; and it is acting against one another to be vexed and to turn away.', 1),
-    ('pd-meditations', 'Book IV: The Inner Citadel', 'Men seek retreats for themselves, houses in the country, seashores, and mountains; and you too are wont to desire such things very much. But this is altogether a mark of the most common sort of men, for it is in your power whenever you shall choose to retire into yourself. For nowhere either with more quiet or more freedom from trouble does a man retire than into his own soul, particularly when he has within him such thoughts that by looking into them he is immediately in perfect tranquility.' || E'\n\n' || 'The universe is transformation: life is opinion. Waste no more time arguing about what a good person should be. Be one.', 2),
-    ('pd-aesop', 'The Tortoise and the Hare', 'A Hare was making fun of the Tortoise one day for being so slow. Do you ever get anywhere? he asked with a mocking laugh. Yes, replied the Tortoise, and I get there sooner than you think. I will run you a race and prove it.' || E'\n\n' || 'The Hare was much amused at the idea of running a race with the Tortoise, but for the fun of the thing he agreed. So the Fox, who had consented to act as judge, marked the distance and started the runners off. The Hare was soon far out of sight, and to make the Tortoise feel very deeply how ridiculous it was for him to try a race with a Hare, he lay down beside the course to take a nap until the Tortoise should catch up.' || E'\n\n' || 'The Tortoise meanwhile kept going slowly but steadily, and, after a time, passed the place where the Hare was sleeping. But the Hare slept on very peacefully; and when at last he did wake up, the Tortoise was near the goal. The Hare now ran his swiftest, but he could not overtake the Tortoise in time. Slow and steady wins the race.', 0),
-    ('pd-aesop', 'The Lion and the Mouse', 'A Lion lay asleep in the forest, his great head resting on his paws. A timid little Mouse came upon him unexpectedly, and in her fright and haste to get away, ran across the Lion nose. Roused from his nap, the Lion laid his huge paw angrily on the tiny creature to kill her.' || E'\n\n' || 'Spare me! begged the poor Mouse. Please let me go and some day I will surely repay you. The Lion was much amused to think that a Mouse could ever help him. But he was generous and finally let the Mouse go.' || E'\n\n' || 'Some days later, while stalking his prey in the forest, the Lion was caught in the toils of a hunter net. Unable to free himself, he filled the forest with his angry roaring. The Mouse knew the voice and quickly found the Lion struggling in the net. Running to one of the great ropes that bound him, she gnawed it until it parted, and soon the Lion was free. Little friends may prove great friends.', 1),
-    ('pd-aesop', 'The Wind and the Sun', 'The North Wind and the Sun were disputing which was the stronger, when a traveler came along wrapped in a warm cloak. They agreed that the one who first succeeded in making the traveler take his cloak off should be considered stronger than the other.' || E'\n\n' || 'Then the North Wind blew as hard as he could, but the more he blew the more closely did the traveler fold his cloak around him; and at last the North Wind gave up the attempt. Then the Sun shined out warmly, and immediately the traveler took off his cloak. And so the North Wind was obliged to confess that the Sun was the stronger of the two. Gentleness and kind persuasion win where force and bluster fail.', 2),
-    ('pd-art-of-war', 'Chapter I: Laying Plans', 'Sun Tzu said: The art of war is of vital importance to the State. It is a matter of life and death, a road either to safety or to ruin. Hence it is a subject of inquiry which can on no account be neglected.' || E'\n\n' || 'The art of war, then, is governed by five constant factors, to be taken into account in one deliberations, when seeking to determine the conditions obtaining in the field. These are: The Moral Law; Heaven; Earth; The Commander; Method and discipline. Every general has heard of these five heads: he who knows them will be victorious; he who knows them not will fail.', 0),
-    ('pd-art-of-war', 'Chapter III: Attack by Stratagem', 'In the practical art of war, the best thing of all is to take the enemy country whole and intact; to shatter and destroy it is not so good. Hence to fight and conquer in all your battles is not supreme excellence; supreme excellence consists in breaking the enemy resistance without fighting.' || E'\n\n' || 'Know the enemy and know yourself; in a hundred battles you will never be in peril. When you are ignorant of the enemy but know yourself, your chances of winning or losing are equal. If ignorant both of your enemy and of yourself, you are certain in every battle to be in peril.', 1)
+    (
+      $seed$pd-meditations$seed$,
+      $seed$Book I: Debts and Lessons$seed$,
+      $seed$From my grandfather Verus I learned good morals and the government of my temper. From the reputation and remembrance of my father, modesty and a manly character. From my mother, piety and beneficence, and abstinence, not only from evil deeds, but even from evil thoughts; and further, simplicity in my way of living, far removed from the habits of the rich.
+
+From my governor, to be neither of the green nor of the blue party at the games in the Circus, nor a partisan either of the Parmularius or the Scutarius at the gladiators fights; from him too I learned endurance of labor, and to want little, and to work with my own hands, and not to meddle with other people affairs, and not to be ready to listen to slander.$seed$,
+      0
+    ),
+    (
+      $seed$pd-meditations$seed$,
+      $seed$Book II: On Morning Resolve$seed$,
+      $seed$Begin the morning by saying to yourself, I shall meet with the busybody, the ungrateful, arrogant, deceitful, envious, unsocial. All these things happen to them by reason of their ignorance of what is good and evil. But I who have seen the nature of the good that it is beautiful, and of the bad that it is ugly, and the nature of him who does wrong, that it is akin to me, not only of the same blood or seed, but that it participates in the same intelligence and the same portion of the divinity, I can neither be injured by any of them, for no one can fix on me what is ugly, nor can I be angry with my kinsman, nor hate him.
+
+We are made for cooperation, like feet, like hands, like eyelids, like the rows of the upper and lower teeth. To act against one another then is contrary to nature; and it is acting against one another to be vexed and to turn away.$seed$,
+      1
+    ),
+    (
+      $seed$pd-meditations$seed$,
+      $seed$Book IV: The Inner Citadel$seed$,
+      $seed$Men seek retreats for themselves, houses in the country, seashores, and mountains; and you too are wont to desire such things very much. But this is altogether a mark of the most common sort of men, for it is in your power whenever you shall choose to retire into yourself. For nowhere either with more quiet or more freedom from trouble does a man retire than into his own soul, particularly when he has within him such thoughts that by looking into them he is immediately in perfect tranquility.
+
+The universe is transformation: life is opinion. Waste no more time arguing about what a good person should be. Be one.$seed$,
+      2
+    ),
+    (
+      $seed$pd-aesop$seed$,
+      $seed$The Tortoise and the Hare$seed$,
+      $seed$A Hare was making fun of the Tortoise one day for being so slow. Do you ever get anywhere? he asked with a mocking laugh. Yes, replied the Tortoise, and I get there sooner than you think. I will run you a race and prove it.
+
+The Hare was much amused at the idea of running a race with the Tortoise, but for the fun of the thing he agreed. So the Fox, who had consented to act as judge, marked the distance and started the runners off. The Hare was soon far out of sight, and to make the Tortoise feel very deeply how ridiculous it was for him to try a race with a Hare, he lay down beside the course to take a nap until the Tortoise should catch up.
+
+The Tortoise meanwhile kept going slowly but steadily, and, after a time, passed the place where the Hare was sleeping. But the Hare slept on very peacefully; and when at last he did wake up, the Tortoise was near the goal. The Hare now ran his swiftest, but he could not overtake the Tortoise in time. Slow and steady wins the race.$seed$,
+      0
+    ),
+    (
+      $seed$pd-aesop$seed$,
+      $seed$The Lion and the Mouse$seed$,
+      $seed$A Lion lay asleep in the forest, his great head resting on his paws. A timid little Mouse came upon him unexpectedly, and in her fright and haste to get away, ran across the Lion nose. Roused from his nap, the Lion laid his huge paw angrily on the tiny creature to kill her.
+
+Spare me! begged the poor Mouse. Please let me go and some day I will surely repay you. The Lion was much amused to think that a Mouse could ever help him. But he was generous and finally let the Mouse go.
+
+Some days later, while stalking his prey in the forest, the Lion was caught in the toils of a hunter net. Unable to free himself, he filled the forest with his angry roaring. The Mouse knew the voice and quickly found the Lion struggling in the net. Running to one of the great ropes that bound him, she gnawed it until it parted, and soon the Lion was free. Little friends may prove great friends.$seed$,
+      1
+    ),
+    (
+      $seed$pd-aesop$seed$,
+      $seed$The Wind and the Sun$seed$,
+      $seed$The North Wind and the Sun were disputing which was the stronger, when a traveler came along wrapped in a warm cloak. They agreed that the one who first succeeded in making the traveler take his cloak off should be considered stronger than the other.
+
+Then the North Wind blew as hard as he could, but the more he blew the more closely did the traveler fold his cloak around him; and at last the North Wind gave up the attempt. Then the Sun shined out warmly, and immediately the traveler took off his cloak. And so the North Wind was obliged to confess that the Sun was the stronger of the two. Gentleness and kind persuasion win where force and bluster fail.$seed$,
+      2
+    ),
+    (
+      $seed$pd-art-of-war$seed$,
+      $seed$Chapter I: Laying Plans$seed$,
+      $seed$Sun Tzu said: The art of war is of vital importance to the State. It is a matter of life and death, a road either to safety or to ruin. Hence it is a subject of inquiry which can on no account be neglected.
+
+The art of war, then, is governed by five constant factors, to be taken into account in one deliberations, when seeking to determine the conditions obtaining in the field. These are: The Moral Law; Heaven; Earth; The Commander; Method and discipline. Every general has heard of these five heads: he who knows them will be victorious; he who knows them not will fail.$seed$,
+      0
+    ),
+    (
+      $seed$pd-art-of-war$seed$,
+      $seed$Chapter III: Attack by Stratagem$seed$,
+      $seed$In the practical art of war, the best thing of all is to take the enemy country whole and intact; to shatter and destroy it is not so good. Hence to fight and conquer in all your battles is not supreme excellence; supreme excellence consists in breaking the enemy resistance without fighting.
+
+Know the enemy and know yourself; in a hundred battles you will never be in peril. When you are ignorant of the enemy but know yourself, your chances of winning or losing are equal. If ignorant both of your enemy and of yourself, you are certain in every battle to be in peril.$seed$,
+      1
+    )
 ) as v(slug, title, content, order_index) on b.slug = v.slug
 on conflict (book_id, order_index) do nothing;
 
