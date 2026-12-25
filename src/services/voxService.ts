@@ -60,6 +60,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   speechRate: 1.0,
   speechPitch: 1.0,
   bibleTranslation: 'web',
+  characterVoicesEnabled: true,
+  voiceRoles: {
+    narratorURI: '',
+    jesusURI: '',
+    dialogueURI: '',
+  },
 };
 
 /**
@@ -270,9 +276,21 @@ export const localStorageAdapter: StorageAdapter = {
   },
   getSettings() {
     const saved = safeReadJSON<Partial<AppSettings>>(STORAGE_KEYS.SETTINGS, {});
+    const narratorURI =
+      saved.voiceRoles?.narratorURI ?? saved.defaultVoiceURI ?? DEFAULT_SETTINGS.defaultVoiceURI;
     return {
       ...DEFAULT_SETTINGS,
       ...saved,
+      defaultVoiceURI: saved.defaultVoiceURI ?? narratorURI,
+      characterVoicesEnabled:
+        saved.characterVoicesEnabled !== undefined
+          ? Boolean(saved.characterVoicesEnabled)
+          : DEFAULT_SETTINGS.characterVoicesEnabled,
+      voiceRoles: {
+        narratorURI,
+        jesusURI: saved.voiceRoles?.jesusURI ?? '',
+        dialogueURI: saved.voiceRoles?.dialogueURI ?? '',
+      },
       apiKeys: {
         ...DEFAULT_SETTINGS.apiKeys,
         ...(saved.apiKeys || {}),
@@ -1075,11 +1093,21 @@ export const bookService = {
     const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
     if (isOnline && isSupabaseConfigured && supabase) {
       try {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('books')
           .select('*')
           .eq('is_public_domain', true)
           .order('sort_order', { ascending: true });
+        if (error && /sort_order/i.test(error.message)) {
+          // Backwards-compatible fallback before updated schema.sql is executed
+          const fallbackRes = await supabase
+            .from('books')
+            .select('*')
+            .eq('is_public_domain', true)
+            .order('created_at', { ascending: true });
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
         if (!error && Array.isArray(data) && data.length > 0) {
           const remoteCatalogue = (data as Array<Record<string, unknown>>).map((row) =>
             mapSupabaseBookRow(row)

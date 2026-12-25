@@ -23,10 +23,14 @@ import {
   LanguageOption,
   ReaderTheme,
   ReadingProgress,
+  SpeechPhase,
 } from '../types';
 import {
+  resolveVoicePlaybackParams,
+  splitBookTextIntoVoicePhases,
+} from '../services/voiceRoles';
+import {
   settingsService,
-  splitIntoSentences,
   translationService,
   ttsService,
   type TranslationError,
@@ -120,7 +124,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const playbackSessionRef = useRef(0);
   const playStartTimestampRef = useRef<number | null>(null);
-  const sentencesRef = useRef<string[]>([]);
+  const phasesRef = useRef<SpeechPhase[]>([]);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  voicesRef.current = voices;
   const sleepMinutesRef = useRef(sleepMinutes);
   sleepMinutesRef.current = sleepMinutes;
   const autoAdvanceRef = useRef(autoAdvance);
@@ -163,11 +171,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, []);
 
   const currentChapter = book?.chapters[chapterIndex] || book?.chapters[0];
-  const sentences = useMemo(
-    () => (currentChapter ? splitIntoSentences(currentChapter.content) : []),
-    [currentChapter?.id, currentChapter?.content]
+  const phases = useMemo<SpeechPhase[]>(
+    () =>
+      currentChapter
+        ? splitBookTextIntoVoicePhases(
+            currentChapter.content,
+            settings.characterVoicesEnabled
+          )
+        : [],
+    [currentChapter?.id, currentChapter?.content, settings.characterVoicesEnabled]
   );
-  sentencesRef.current = sentences;
+  const sentences = useMemo(() => phases.map((p) => p.text), [phases]);
+  phasesRef.current = phases;
 
   // Save reading progress whenever chapter or sentence advances
   useEffect(() => {
@@ -284,11 +299,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
     const targetChapter = book?.chapters[targetChIdx];
-    const targetSentences = targetChapter
-      ? splitIntoSentences(targetChapter.content)
+    const targetPhases = targetChapter
+      ? splitBookTextIntoVoicePhases(
+          targetChapter.content,
+          settingsRef.current.characterVoicesEnabled
+        )
       : [];
 
-    if (targetSentences.length === 0 || startIdx >= targetSentences.length) {
+    if (targetPhases.length === 0 || startIdx >= targetPhases.length) {
       stopAudio();
       return;
     }
@@ -308,7 +326,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const playNext = (idx: number, isFirstInSession: boolean) => {
       if (playbackSessionRef.current !== sessionId) return;
-      if (idx >= targetSentences.length) {
+      if (idx >= targetPhases.length) {
         // Sleep timer ("End of chapter") overrides auto-advance
         if (sleepMinutesRef.current === -1) {
           stopAudio();
@@ -326,11 +344,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         return;
       }
 
+      const phase = targetPhases[idx];
+      const liveSettings = settingsRef.current;
+      const effectiveSettings: AppSettings = selectedVoiceURI
+        ? {
+            ...liveSettings,
+            defaultVoiceURI: selectedVoiceURI,
+            voiceRoles: {
+              ...(liveSettings.voiceRoles || { narratorURI: '', jesusURI: '', dialogueURI: '' }),
+              narratorURI: selectedVoiceURI,
+            },
+          }
+        : liveSettings;
+      const voiceParams = resolveVoicePlaybackParams(
+        phase.role,
+        effectiveSettings,
+        voicesRef.current
+      );
+
       setActiveSentenceIdx(idx);
-      ttsService.speakText(targetSentences[idx], {
-        voiceURI: selectedVoiceURI,
-        rate: settings.speechRate,
-        pitch: settings.speechPitch,
+      ttsService.speakText(phase.text, {
+        voiceURI: voiceParams.voiceURI,
+        rate: voiceParams.rate,
+        pitch: voiceParams.pitch,
         cancelPrevious: isFirstInSession,
         onEnd: () => {
           if (playbackSessionRef.current === sessionId) {
@@ -339,7 +375,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         },
         onError: (reason) => {
           console.warn(
-            `[VoxLingua Reader TTS] Phase ${idx + 1}/${targetSentences.length} error:`,
+            `[VoxLingua Reader TTS] Phase ${idx + 1}/${targetPhases.length} error:`,
             reason
           );
           if (playbackSessionRef.current === sessionId) {
@@ -604,12 +640,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <Waveform isPlaying={isPlaying && !isPaused} bars={10} className="px-1" />
 
             <div className="text-xs text-slate-600">
-              <span className="font-semibold text-slate-900">Chosen device voice</span>
+              <span className="font-semibold text-slate-900">
+                {settings.characterVoicesEnabled
+                  ? phases[activeSentenceIdx]?.role === 'dialogue'
+                    ? 'Dialogue voice (best-effort)'
+                    : 'Narrator voice'
+                  : 'Single Narrator voice'}
+              </span>
               <span className="block text-[11px] text-slate-500">
                 Browser speech synthesis · Phase {activeSentenceIdx + 1} of{' '}
                 {Math.max(1, sentences.length)}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  characterVoicesEnabled: !settings.characterVoicesEnabled,
+                })
+              }
+              aria-pressed={settings.characterVoicesEnabled}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                settings.characterVoicesEnabled
+                  ? 'border-purple-300 bg-purple-50 text-purple-800'
+                  : 'border-slate-300 bg-white text-slate-600'
+              }`}
+            >
+              Character voices: {settings.characterVoicesEnabled ? 'On' : 'Off'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -936,12 +996,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         type="button"
                         onClick={() => {
                           const langObj = languages.find((l) => l.code === inlineLangCode);
-                          if (inlineTranslation) {
-                            ttsService.speakText(inlineTranslation, {
-                              lang: langObj?.bcp47,
-                              rate: settings.speechRate,
+                          if (!inlineTranslation) return;
+                          const transPhases = splitBookTextIntoVoicePhases(
+                            inlineTranslation,
+                            settings.characterVoicesEnabled
+                          );
+                          if (transPhases.length === 0) return;
+                          stopAudio();
+                          const sessionId = ++playbackSessionRef.current;
+                          const speakTrans = (tIdx: number, isFirst: boolean) => {
+                            if (playbackSessionRef.current !== sessionId || tIdx >= transPhases.length) {
+                              return;
+                            }
+                            const p = transPhases[tIdx];
+                            const voiceParams = resolveVoicePlaybackParams(
+                              p.role,
+                              settingsRef.current,
+                              voicesRef.current,
+                              langObj?.bcp47
+                            );
+                            ttsService.speakText(p.text, {
+                              voiceURI: voiceParams.voiceURI,
+                              lang: voiceParams.lang,
+                              rate: voiceParams.rate,
+                              pitch: voiceParams.pitch,
+                              cancelPrevious: isFirst,
+                              onEnd: () => speakTrans(tIdx + 1, false),
+                              onError: () => speakTrans(tIdx + 1, false),
                             });
-                          }
+                          };
+                          speakTrans(0, true);
                         }}
                         className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200 hover:bg-blue-50"
                       >
@@ -992,14 +1076,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               style={{ fontSize: `${settings.readerFontSize}px` }}
             >
               <p>
-                {sentences.map((sentence, idx) => {
+                {phases.map((phase, idx) => {
                   const isActive = idx === activeSentenceIdx && (isPlaying || isPaused);
                   const isSavedPos = idx === activeSentenceIdx && !isPlaying && !isPaused;
+                  const isDialogue =
+                    settings.characterVoicesEnabled && phase.role === 'dialogue';
                   return (
                     <span
                       key={idx}
+                      data-voice-role={phase.role}
                       onClick={() => speakFromIndex(idx, chapterIndex)}
-                      title="Click sentence to listen from here"
+                      title={
+                        isDialogue
+                          ? 'Dialogue (Dialogue voice) — click to listen from here'
+                          : 'Click sentence to listen from here'
+                      }
                       className={`cursor-pointer rounded px-0.5 transition-colors ${
                         isActive
                           ? settings.readerTheme === 'dark'
@@ -1009,10 +1100,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           ? settings.readerTheme === 'dark'
                             ? 'bg-blue-500/20'
                             : 'bg-blue-50/70'
+                          : isDialogue
+                          ? settings.readerTheme === 'dark'
+                            ? 'text-purple-200 hover:bg-blue-500/10'
+                            : 'text-purple-900 hover:bg-blue-500/10'
                           : 'hover:bg-blue-500/10'
                       }`}
                     >
-                      {sentence}{' '}
+                      {phase.text}{' '}
                     </span>
                   );
                 })}

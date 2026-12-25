@@ -9,10 +9,14 @@ import {
   KeyRound,
   LogIn,
   LogOut,
+  Play,
+  Square,
   Trash2,
   Upload,
+  Volume2,
 } from 'lucide-react';
-import { AppSettings, AuthSessionInfo, BibleTranslationId, LanguageOption, ReaderTheme } from '../types';
+import { AppSettings, AuthSessionInfo, BibleTranslationId, LanguageOption, ReaderTheme, VoiceRole } from '../types';
+import { resolveVoicePlaybackParams } from '../services/voiceRoles';
 import { authService, settingsService, translationService, ttsService } from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
 
@@ -42,7 +46,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [previewingRole, setPreviewingRole] = useState<VoiceRole | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePreviewRole = (role: VoiceRole) => {
+    if (previewingRole === role) {
+      ttsService.stop();
+      setPreviewingRole(null);
+      return;
+    }
+    const samples: Record<VoiceRole, string> = {
+      narrator: 'In the beginning was the Word, and the narrator sets the scene.',
+      jesus: 'Peace I leave with you, my peace I give unto you.',
+      dialogue: 'Where are you travelling so early this morning?',
+    };
+    const resolved = resolveVoicePlaybackParams(role, draft, voices);
+    setPreviewingRole(role);
+    ttsService.speakText(samples[role], {
+      voiceURI: resolved.voiceURI,
+      rate: resolved.rate,
+      pitch: resolved.pitch,
+      cancelPrevious: true,
+      onEnd: () => setPreviewingRole(null),
+      onError: () => setPreviewingRole(null),
+    });
+  };
 
   useEffect(() => {
     setDraft(settings);
@@ -345,13 +373,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 htmlFor="default-voice-select"
                 className="block text-xs font-semibold text-slate-700 mb-1.5"
               >
-                Default Device Voice
+                Default Device Voice (Narrator Fallback)
               </label>
               <select
                 id="default-voice-select"
-                value={draft.defaultVoiceURI}
+                value={draft.voiceRoles?.narratorURI || draft.defaultVoiceURI}
                 onChange={(e) =>
-                  setDraft({ ...draft, defaultVoiceURI: e.target.value })
+                  setDraft({
+                    ...draft,
+                    defaultVoiceURI: e.target.value,
+                    voiceRoles: {
+                      ...(draft.voiceRoles || { narratorURI: '', jesusURI: '', dialogueURI: '' }),
+                      narratorURI: e.target.value,
+                    },
+                  })
                 }
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
               >
@@ -418,6 +453,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <option value="web">World English Bible (WEB)</option>
                 <option value="kjv">King James Version (KJV)</option>
               </select>
+            </div>
+          </div>
+
+          {/* Character Voices Stage 1 (Device Voices Only, Free, Offline) */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Volume2 className="h-4 w-4 text-purple-700" aria-hidden="true" />
+                  <span>Character Voices — Stage 1 (Installed Device Voices)</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Automatically switches between <strong>Narrator</strong>, <strong>Jesus</strong>, and <strong>Dialogue</strong> using installed offline device voices. Turning this off reads everything in the Narrator voice.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.characterVoicesEnabled}
+                  onChange={(e) =>
+                    setDraft({ ...draft, characterVoicesEnabled: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-purple-700"
+                />
+                <span>Character voices</span>
+              </label>
+            </div>
+
+            {voices.length <= 1 && (
+              <div
+                role="status"
+                className="rounded-lg border border-orange-300 bg-orange-50/70 p-3 text-xs text-slate-800"
+              >
+                <strong>Single usable device voice detected:</strong> Only{' '}
+                {voices.length === 1 ? 'one installed voice' : 'the browser default voice'} is
+                available on this device. All three roles fall back to that voice with small pitch
+                and speed offsets so speakers still sound slightly distinct.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {(
+                [
+                  {
+                    role: 'narrator' as const,
+                    label: 'Narrator Voice',
+                    hint: 'Main prose & Bible narration',
+                    value: draft.voiceRoles?.narratorURI || draft.defaultVoiceURI,
+                  },
+                  {
+                    role: 'jesus' as const,
+                    label: 'Jesus Voice (Bible)',
+                    hint: 'Words of Jesus in Bible chapters',
+                    value: draft.voiceRoles?.jesusURI || '',
+                  },
+                  {
+                    role: 'dialogue' as const,
+                    label: 'Dialogue Voice (Books)',
+                    hint: 'Quoted speakers in books (best-effort)',
+                    value: draft.voiceRoles?.dialogueURI || '',
+                  },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.role}
+                  className="rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`role-voice-${item.role}`}
+                      className="text-xs font-bold text-slate-900"
+                    >
+                      {item.label}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewRole(item.role)}
+                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
+                    >
+                      {previewingRole === item.role ? (
+                        <>
+                          <Square className="h-3 w-3 fill-current" /> Stop
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3 w-3 fill-current" /> Preview
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <select
+                    id={`role-voice-${item.role}`}
+                    value={item.value}
+                    disabled={!draft.characterVoicesEnabled}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const prevRoles = draft.voiceRoles || {
+                        narratorURI: draft.defaultVoiceURI || '',
+                        jesusURI: '',
+                        dialogueURI: '',
+                      };
+                      const nextRoles = {
+                        ...prevRoles,
+                        [item.role === 'narrator'
+                          ? 'narratorURI'
+                          : item.role === 'jesus'
+                          ? 'jesusURI'
+                          : 'dialogueURI']: val,
+                      };
+                      setDraft({
+                        ...draft,
+                        defaultVoiceURI:
+                          item.role === 'narrator' ? val : draft.defaultVoiceURI,
+                        voiceRoles: nextRoles,
+                      });
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 disabled:opacity-50"
+                  >
+                    <option value="">
+                      {item.role === 'narrator'
+                        ? 'Auto-select browser default'
+                        : 'Fallback to Narrator voice (+ pitch/rate distinction)'}
+                    </option>
+                    {voices.map((v) => (
+                      <option key={v.voiceURI} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500">{item.hint}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-3 text-[11px] text-slate-600 space-y-1">
+              <p>
+                <strong>How speaker detection works:</strong> KJV uses the bundled CC0-1.0 Pure
+                Cambridge Edition red-letter dataset for exact words-of-Jesus spans. WEB uses
+                canonical red-letter verse membership plus quoted-speech detection (
+                <strong>best-effort fallback</strong>, as WEB lacks native markup). Book dialogue
+                uses quoted-speech (<code>&ldquo;...&rdquo;</code>) detection (
+                <strong>best-effort</strong>).
+              </p>
+              <p>
+                <strong>Stage 2 scope note:</strong> Per-character casting (named voices for Peter,
+                Moses, Paul, or novel characters) requires BYOK AI voices in Stage 2 and is not
+                included in Stage 1.
+              </p>
             </div>
           </div>
 

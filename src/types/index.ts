@@ -95,6 +95,19 @@ export interface ApiKeysConfig {
   preferredProvider: 'gemini' | 'groq' | 'openrouter';
 }
 
+export type VoiceRole = 'narrator' | 'jesus' | 'dialogue';
+
+export interface VoiceRoleSettings {
+  narratorURI: string;
+  jesusURI: string;
+  dialogueURI: string;
+}
+
+export interface SpeechPhase {
+  text: string;
+  role: VoiceRole;
+}
+
 export interface AppSettings {
   apiKeys: ApiKeysConfig;
   defaultVoiceURI: string;
@@ -104,6 +117,8 @@ export interface AppSettings {
   speechRate: number;
   speechPitch: number;
   bibleTranslation: BibleTranslationId;
+  characterVoicesEnabled: boolean;
+  voiceRoles: VoiceRoleSettings;
 }
 
 export interface BibleBookMeta {

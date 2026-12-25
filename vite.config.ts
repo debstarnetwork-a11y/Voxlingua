@@ -27,6 +27,7 @@ export default defineConfig(() => {
           'covers/art-of-war.png',
           'bible/kjv.zip',
           'bible/web.zip',
+          'bible/kjv-red-letter.json',
         ],
         manifest: {
           id: '/',

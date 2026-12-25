@@ -21,10 +21,17 @@ import {
   BibleChapterData,
   BibleTranslationId,
   LanguageOption,
+  VoiceRole,
 } from '../types';
 import {
+  loadKjvRedLetterMap,
+  resolveVoicePlaybackParams,
+  splitBibleVerseIntoVoicePhases,
+  splitTranslatedBibleTextIntoVoicePhases,
+  type RedLetterMap,
+} from '../services/voiceRoles';
+import {
   bibleService,
-  chunkTextForSpeech,
   translationService,
   ttsService,
   type TranslationError,
@@ -48,6 +55,7 @@ interface BibleSpeechPhase {
   chunkIndex: number;
   chunkTotal: number;
   text: string;
+  role: VoiceRole;
 }
 
 function getNextBibleChapter(
@@ -90,12 +98,31 @@ export const BibleView: React.FC<BibleViewProps> = ({
   const [continuousPlay, setContinuousPlay] = useState(true);
   const [chapterCompleted, setChapterCompleted] = useState(false);
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [redLetterMap, setRedLetterMap] = useState<RedLetterMap>({});
 
   const playbackRef = useRef(0);
   const autoPlayOnLoadRef = useRef(false);
   const continuousPlayRef = useRef(continuousPlay);
   continuousPlayRef.current = continuousPlay;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const voicesRef = useRef(voices);
+  voicesRef.current = voices;
+  const redLetterMapRef = useRef(redLetterMap);
+  redLetterMapRef.current = redLetterMap;
   const verseRefs = useRef<Record<number, HTMLLIElement | null>>({});
+
+  useEffect(() => {
+    void loadKjvRedLetterMap().then((map) => setRedLetterMap(map));
+    const refreshVoices = () => setVoices(ttsService.getDeviceVoices());
+    refreshVoices();
+    if (ttsService.isSupported()) {
+      window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+      return () =>
+        window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+    }
+  }, []);
 
   // Inline verse/chapter translation + follow-along prefetch state
   const [targetLangCode, setTargetLangCode] = useState(
@@ -135,21 +162,30 @@ export const BibleView: React.FC<BibleViewProps> = ({
     if (!chapterData) return [];
     const list: BibleSpeechPhase[] = [];
     chapterData.verses.forEach((v, verseIndex) => {
-      const chunks = chunkTextForSpeech(v.text, 200);
-      const safeChunks = chunks.length > 0 ? chunks : [v.text];
-      safeChunks.forEach((chunkText, chunkIndex) => {
+      const rolePhases = splitBibleVerseIntoVoicePhases(
+        chapterData.book,
+        chapterData.chapter,
+        v.verse,
+        v.text,
+        chapterData.translationId,
+        redLetterMap,
+        settings.characterVoicesEnabled,
+        200
+      );
+      rolePhases.forEach((p, chunkIndex) => {
         list.push({
           phaseIndex: list.length,
           verseIndex,
           verseNumber: v.verse,
           chunkIndex,
-          chunkTotal: safeChunks.length,
-          text: chunkText,
+          chunkTotal: rolePhases.length,
+          text: p.text,
+          role: p.role,
         });
       });
     });
     return list;
-  }, [chapterData]);
+  }, [chapterData, redLetterMap, settings.characterVoicesEnabled]);
 
   const stopAudio = (preserveCompleted = false) => {
     playbackRef.current += 1;
@@ -312,10 +348,16 @@ export const BibleView: React.FC<BibleViewProps> = ({
         verseEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
 
+      const voiceParams = resolveVoicePlaybackParams(
+        phase.role,
+        settingsRef.current,
+        voicesRef.current
+      );
+
       ttsService.speakText(phase.text, {
-        voiceURI: settings.defaultVoiceURI,
-        rate: settings.speechRate,
-        pitch: settings.speechPitch,
+        voiceURI: voiceParams.voiceURI,
+        rate: voiceParams.rate,
+        pitch: voiceParams.pitch,
         cancelPrevious: isFirstInSession,
         onEnd: () => {
           if (playbackRef.current === session) {
@@ -371,16 +413,25 @@ export const BibleView: React.FC<BibleViewProps> = ({
       if (shouldAutoPlay && data.verses.length > 0) {
         const nextPhases: BibleSpeechPhase[] = [];
         data.verses.forEach((v, verseIndex) => {
-          const chunks = chunkTextForSpeech(v.text, 200);
-          const safeChunks = chunks.length > 0 ? chunks : [v.text];
-          safeChunks.forEach((chunkText, chunkIndex) => {
+          const rolePhases = splitBibleVerseIntoVoicePhases(
+            data.book,
+            data.chapter,
+            v.verse,
+            v.text,
+            data.translationId,
+            redLetterMapRef.current,
+            settingsRef.current.characterVoicesEnabled,
+            200
+          );
+          rolePhases.forEach((p, chunkIndex) => {
             nextPhases.push({
               phaseIndex: nextPhases.length,
               verseIndex,
               verseNumber: v.verse,
               chunkIndex,
-              chunkTotal: safeChunks.length,
-              text: chunkText,
+              chunkTotal: rolePhases.length,
+              text: p.text,
+              role: p.role,
             });
           });
         });
@@ -626,6 +677,24 @@ export const BibleView: React.FC<BibleViewProps> = ({
                 />
                 <span className="whitespace-nowrap">Auto-next chapter</span>
               </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    characterVoicesEnabled: !settings.characterVoicesEnabled,
+                  })
+                }
+                aria-pressed={settings.characterVoicesEnabled}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  settings.characterVoicesEnabled
+                    ? 'border-purple-300 bg-purple-50 text-purple-800'
+                    : 'border-slate-300 bg-white text-slate-600'
+                }`}
+              >
+                Character voices: {settings.characterVoicesEnabled ? 'On' : 'Off'}
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -707,6 +776,21 @@ export const BibleView: React.FC<BibleViewProps> = ({
               <span className="font-mono-tabular text-slate-500">
                 Phase {(activePhaseIndex ?? 0) + 1} of {phases.length} ({progressPct}%)
               </span>
+              {activePhase && (
+                <span
+                  className={`rounded px-2 py-0.5 font-semibold ${
+                    settings.characterVoicesEnabled && activePhase.role === 'jesus'
+                      ? 'bg-purple-100 text-purple-900'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {settings.characterVoicesEnabled && activePhase.role === 'jesus'
+                    ? translationId === 'kjv'
+                      ? 'Jesus voice (Red-letter KJV)'
+                      : 'Jesus voice (Best-effort WEB)'
+                    : 'Narrator voice'}
+                </span>
+              )}
               {isPaused && (
                 <span className="rounded bg-orange-100 px-2 py-0.5 font-semibold text-orange-800">
                   Paused
@@ -775,13 +859,37 @@ export const BibleView: React.FC<BibleViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (translatedText) {
-                        stopAudio();
-                        ttsService.speakText(translatedText, {
-                          lang: selectedLang?.bcp47,
-                          rate: settings.speechRate,
+                      if (!translatedText || !chapterData) return;
+                      stopAudio();
+                      const transPhases = splitTranslatedBibleTextIntoVoicePhases(
+                        translatedText,
+                        chapterData.book,
+                        chapterData.chapter,
+                        redLetterMapRef.current,
+                        settingsRef.current.characterVoicesEnabled
+                      );
+                      if (transPhases.length === 0) return;
+                      const session = ++playbackRef.current;
+                      const speakTrans = (idx: number, isFirst: boolean) => {
+                        if (playbackRef.current !== session || idx >= transPhases.length) return;
+                        const p = transPhases[idx];
+                        const voiceParams = resolveVoicePlaybackParams(
+                          p.role,
+                          settingsRef.current,
+                          voicesRef.current,
+                          selectedLang?.bcp47
+                        );
+                        ttsService.speakText(p.text, {
+                          voiceURI: voiceParams.voiceURI,
+                          lang: voiceParams.lang,
+                          rate: voiceParams.rate,
+                          pitch: voiceParams.pitch,
+                          cancelPrevious: isFirst,
+                          onEnd: () => speakTrans(idx + 1, false),
+                          onError: () => speakTrans(idx + 1, false),
                         });
-                      }
+                      };
+                      speakTrans(0, true);
                     }}
                     className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-blue-700 border border-blue-200"
                   >
@@ -855,14 +963,22 @@ export const BibleView: React.FC<BibleViewProps> = ({
             <ol className="space-y-3">
               {chapterData.verses.map((v, idx) => {
                 const isActive = activeVerseNum === v.verse;
+                const rlKey = `${chapterData.book}|${chapterData.chapter}|${v.verse}`;
+                const hasJesusWords =
+                  settings.characterVoicesEnabled && Boolean(redLetterMap[rlKey]);
                 return (
                   <li
                     key={v.verse}
                     ref={(el) => {
                       verseRefs.current[v.verse] = el;
                     }}
+                    data-jesus-verse={hasJesusWords ? 'true' : 'false'}
                     className={`group flex items-start justify-between gap-4 rounded-lg p-3 transition-colors ${
-                      isActive ? 'bg-orange-50 ring-1 ring-orange-300' : 'hover:bg-slate-50'
+                      isActive
+                        ? 'bg-orange-50 ring-1 ring-orange-300'
+                        : hasJesusWords
+                        ? 'hover:bg-purple-50/50 border-l-2 border-purple-300'
+                        : 'hover:bg-slate-50'
                     }`}
                   >
                     <p className="font-serif-reader text-base sm:text-lg text-slate-900 leading-relaxed">
