@@ -14,7 +14,7 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     description:
       'Complete 12 Books of personal reflections by Roman Emperor Marcus Aurelius on Stoic philosophy, resilience, clarity of mind, and service to humanity.',
     coverVariant: 'blue',
-    coverImageUrl: 'https://i.postimg.cc/rK82FySR/Meditations-A-Roman-Sage-at-Sunset.png',
+    coverImageUrl: '/covers/meditations.png',
     featured: true,
     isPublicDomain: true,
     active: true,
@@ -35,7 +35,7 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     description:
       'Complete collection of Aesop’s classic moral fables shared across generations and ready for reading aloud and translating worldwide.',
     coverVariant: 'orange',
-    coverImageUrl: 'https://i.postimg.cc/MfYkbg87/Aesop-s-Fables-Classic-Animal-Tales.png',
+    coverImageUrl: '/covers/aesop.png',
     featured: true,
     isPublicDomain: true,
     active: true,
@@ -56,7 +56,7 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     description:
       'Complete 13 chapters of the classical Chinese treatise on strategy, foresight, adaptability, and preparation.',
     coverVariant: 'purple',
-    coverImageUrl: 'https://i.postimg.cc/CdCVgnfC/The-Art-of-War-Timeless-Strategy.png',
+    coverImageUrl: '/covers/art-of-war.png',
     featured: true,
     isPublicDomain: true,
     active: true,

@@ -6,6 +6,7 @@ import { WORLD_LANGUAGES } from '../data/languages';
 import {
   DEFAULT_PUBLIC_DOMAIN_BOOKS,
 } from '../data/sampleBooks';
+import { offlineDb } from '../lib/offlineDb';
 import { parseEpubArrayBuffer } from './parsers/epubParser';
 import {
   isSupabaseConfigured,
@@ -113,11 +114,25 @@ function isUuid(value: string): boolean {
 }
 
 const parsedEpubChaptersCache = new Map<string, Chapter[]>();
+const uploadedBooksCache = new Map<string, Book>();
 
 function mergeDefaultBooksMetadata(stored: Book[] | null): Book[] {
-  const userBooks = (stored || []).filter(
-    (b) => !b.isPublicDomain && !b.id.startsWith('pd-')
+  const userMap = new Map<string, Book>();
+  for (const b of stored || []) {
+    if (!b.isPublicDomain && !b.id.startsWith('pd-')) {
+      const fromIdb = uploadedBooksCache.get(b.id);
+      userMap.set(b.id, fromIdb || b);
+    }
+  }
+  for (const [id, idbBook] of uploadedBooksCache.entries()) {
+    if (!userMap.has(id)) {
+      userMap.set(id, idbBook);
+    }
+  }
+  const userBooks = Array.from(userMap.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
+
   const defaults = DEFAULT_PUBLIC_DOMAIN_BOOKS.map((def) => {
     const existingMeta = (stored || []).find(
       (b) => b.id === def.id || b.slug === def.slug
@@ -141,7 +156,9 @@ export const localStorageAdapter: StorageAdapter = {
     if (!existing) {
       safeWriteJSON(
         STORAGE_KEYS.BOOKS,
-        merged.map((b) => (b.epubUrl ? { ...b, chapters: [] } : b))
+        merged.map((b) =>
+          b.epubUrl || uploadedBooksCache.has(b.id) ? { ...b, chapters: [] } : b
+        )
       );
     }
     return merged;
@@ -150,11 +167,13 @@ export const localStorageAdapter: StorageAdapter = {
     for (const b of books) {
       if (b.epubUrl && b.chapters.length > 0) {
         parsedEpubChaptersCache.set(b.epubUrl, b.chapters);
+      } else if (!b.isPublicDomain && b.chapters.length > 0) {
+        uploadedBooksCache.set(b.id, b);
       }
     }
-    // Store metadata-only for bundled/catalogue EPUBs (never duplicate book text into localStorage)
+    // Store metadata-only for bundled EPUBs and IndexedDB-backed uploads (never exceed 5MB localStorage)
     const storable = books.map((b) =>
-      b.epubUrl ? { ...b, chapters: [] } : b
+      b.epubUrl || uploadedBooksCache.has(b.id) ? { ...b, chapters: [] } : b
     );
     safeWriteJSON(STORAGE_KEYS.BOOKS, storable);
   },
@@ -323,6 +342,15 @@ async function ensureUserProfile(
 
 async function persistProgressToSupabase(progress: ReadingProgress): Promise<void> {
   if (!supabase || !cloudState.userId || !isUuid(progress.bookId)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    await offlineDb.enqueueSync({
+      id: `progress:${progress.bookId}`,
+      kind: 'progress',
+      payload: progress,
+      createdAt: new Date().toISOString(),
+    });
+    return;
+  }
   const { error } = await supabase.from('progress').upsert(
     {
       user_id: cloudState.userId,
@@ -335,8 +363,93 @@ async function persistProgressToSupabase(progress: ReadingProgress): Promise<voi
     { onConflict: 'user_id,book_id' }
   );
   if (error) {
-    console.warn('[VoxLingua] Failed to sync progress:', error.message);
+    console.warn('[VoxLingua] Failed to sync progress (queued offline):', error.message);
+    await offlineDb.enqueueSync({
+      id: `progress:${progress.bookId}`,
+      kind: 'progress',
+      payload: progress,
+      createdAt: new Date().toISOString(),
+    });
   }
+}
+
+export async function flushPendingSyncToSupabase(): Promise<number> {
+  if (!supabase || !cloudState.userId) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+
+  const pending = await offlineDb.listPendingSync();
+  let flushed = 0;
+
+  for (const item of pending) {
+    try {
+      if (item.kind === 'progress') {
+        const p = item.payload as ReadingProgress;
+        if (isUuid(p.bookId)) {
+          const { error } = await supabase.from('progress').upsert(
+            {
+              user_id: cloudState.userId,
+              book_id: p.bookId,
+              chapter_index: p.chapterIndex,
+              sentence_index: p.sentenceIndex,
+              scroll_percent: Math.min(100, Math.max(0, Math.round(p.scrollPercent))),
+              overall_percent: Math.min(100, Math.max(0, Math.round(p.overallPercent))),
+            },
+            { onConflict: 'user_id,book_id' }
+          );
+          if (error) continue;
+        }
+      } else if (item.kind === 'bookmark_add') {
+        const bm = item.payload as Bookmark;
+        if (isUuid(bm.bookId)) {
+          const { error } = await supabase.from('bookmarks').upsert(
+            {
+              id: bm.id,
+              user_id: cloudState.userId,
+              book_id: bm.bookId,
+              chapter_index: bm.chapterIndex,
+              chapter_title: bm.chapterTitle,
+              excerpt: bm.excerpt,
+              note: bm.note ?? null,
+            },
+            { onConflict: 'id' }
+          );
+          if (error) continue;
+        }
+      } else if (item.kind === 'bookmark_del') {
+        const bmId = String(item.payload);
+        if (isUuid(bmId)) {
+          const { error } = await supabase
+            .from('bookmarks')
+            .delete()
+            .eq('id', bmId)
+            .eq('user_id', cloudState.userId);
+          if (error) continue;
+        }
+      } else if (item.kind === 'settings') {
+        const s = item.payload as AppSettings;
+        const { error } = await supabase
+          .from('profiles')
+          .update({
+            preferred_language: s.defaultTargetLanguageCode,
+            default_voice_uri: s.defaultVoiceURI,
+            reader_theme: s.readerTheme,
+            reader_font_size: s.readerFontSize,
+            speech_rate: s.speechRate,
+            speech_pitch: s.speechPitch,
+            bible_translation: s.bibleTranslation,
+          })
+          .eq('id', cloudState.userId);
+        if (error) continue;
+      }
+
+      await offlineDb.removePendingSync(item.id);
+      flushed++;
+    } catch {
+      // Keep queued for next reconnect
+    }
+  }
+
+  return flushed;
 }
 
 export const supabaseAdapter: StorageAdapter = {
@@ -359,6 +472,7 @@ export const supabaseAdapter: StorageAdapter = {
       ...cloudState.progressMap,
       [progress.bookId]: progress,
     };
+    localStorageAdapter.saveProgress(progress);
     if (!supabase || !cloudState.userId || !isUuid(progress.bookId)) return;
 
     const existingTimer = progressTimers.get(progress.bookId);
@@ -414,6 +528,15 @@ export const supabaseAdapter: StorageAdapter = {
       };
     }
     if (supabase && cloudState.userId) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        void offlineDb.enqueueSync({
+          id: 'settings:profile',
+          kind: 'settings',
+          payload: settings,
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      }
       void supabase
         .from('profiles')
         .update({
@@ -425,7 +548,17 @@ export const supabaseAdapter: StorageAdapter = {
           speech_pitch: settings.speechPitch,
           bible_translation: settings.bibleTranslation,
         })
-        .eq('id', cloudState.userId);
+        .eq('id', cloudState.userId)
+        .then(({ error }) => {
+          if (error) {
+            void offlineDb.enqueueSync({
+              id: 'settings:profile',
+              kind: 'settings',
+              payload: settings,
+              createdAt: new Date().toISOString(),
+            });
+          }
+        });
     }
   },
   getLanguageStates() {
@@ -473,6 +606,8 @@ export async function syncCloudDataForUser(
   const profile = await ensureUserProfile(userId, email, fullName);
   cloudState.profile = profile;
   cloudState.listenMinutes = profile?.listeningMinutes ?? 0;
+
+  await flushPendingSyncToSupabase();
 
   const [booksRes, chaptersRes, bookmarksRes, progressRes, translationsRes, languagesRes] =
     await Promise.all([
@@ -898,29 +1033,47 @@ export const bookService = {
   },
 
   async hydrateDefaultBooks(): Promise<Book[]> {
+    // 1. Hydrate user-uploaded books stored offline in IndexedDB
+    const storedUploads = await offlineDb.listUploadedBooks();
+    for (const entry of storedUploads) {
+      uploadedBooksCache.set(entry.id, {
+        ...entry.book,
+        chapters: entry.chapters,
+      });
+    }
+
     const adapter = getAdapter();
     const current = adapter.getBooks();
     const needsParse = current.filter(
       (b) => b.epubUrl && b.chapters.length === 0
     );
-    if (needsParse.length === 0) return current;
 
-    await Promise.all(
-      needsParse.map(async (book) => {
-        if (!book.epubUrl) return;
-        const cached = parsedEpubChaptersCache.get(book.epubUrl);
-        if (cached && cached.length > 0) return;
-        try {
-          const res = await fetch(book.epubUrl);
-          if (!res.ok) return;
-          const buffer = await res.arrayBuffer();
-          const parsed = await parseEpubArrayBuffer(buffer, book.title);
-          parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
-        } catch (err) {
-          console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
-        }
-      })
-    );
+    if (needsParse.length > 0) {
+      await Promise.all(
+        needsParse.map(async (book) => {
+          if (!book.epubUrl) return;
+          const memCached = parsedEpubChaptersCache.get(book.epubUrl);
+          if (memCached && memCached.length > 0) return;
+
+          const idbCached = await offlineDb.getParsedDefaultChapters(book.epubUrl);
+          if (idbCached && idbCached.length > 0) {
+            parsedEpubChaptersCache.set(book.epubUrl, idbCached);
+            return;
+          }
+
+          try {
+            const res = await fetch(book.epubUrl);
+            if (!res.ok) return;
+            const buffer = await res.arrayBuffer();
+            const parsed = await parseEpubArrayBuffer(buffer, book.title);
+            parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
+            await offlineDb.saveParsedDefaultChapters(book.epubUrl, parsed.chapters);
+          } catch (err) {
+            console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
+          }
+        })
+      );
+    }
 
     const refreshed = adapter.getBooks().map((b) => {
       if (b.epubUrl && b.chapters.length === 0) {
@@ -961,6 +1114,7 @@ export const bookService = {
       'Untitled Book';
     const variants: Array<Book['coverVariant']> = ['blue', 'purple', 'orange', 'indigo'];
     const coverVariant = variants[Math.floor(Math.random() * variants.length)];
+    const fileBuffer = await file.arrayBuffer();
 
     let title = baseTitle;
     let author = 'Local Upload';
@@ -970,8 +1124,7 @@ export const bookService = {
 
     if (ext === '.epub') {
       format = 'epub';
-      const { parseEpubFile } = await import('./parsers/epubParser');
-      const parsed = await parseEpubFile(file, baseTitle);
+      const parsed = await parseEpubArrayBuffer(fileBuffer, baseTitle);
       title = parsed.title;
       author = parsed.author;
       description = parsed.description;
@@ -986,7 +1139,7 @@ export const bookService = {
       chapters = parsed.chapters;
     } else {
       format = 'txt';
-      const rawText = await file.text();
+      const rawText = new TextDecoder().decode(fileBuffer);
       chapters = splitTxtIntoChapters(rawText, baseTitle);
       description = `Imported TXT document (${chapters.length} ${
         chapters.length === 1 ? 'section' : 'sections'
@@ -995,13 +1148,14 @@ export const bookService = {
 
     const bookId = createId();
     const nowIso = new Date().toISOString();
+    const contentType = getMimeTypeForExt(ext);
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
 
-    // Cloud persistence when signed into Supabase
-    if (isCloudSyncActive() && supabase && cloudState.userId) {
+    // Cloud persistence when signed into Supabase and online
+    if (isOnline && isCloudSyncActive() && supabase && cloudState.userId) {
       const userId = cloudState.userId;
       const safeKey = sanitizeStorageKeySegment(cleanName) || `book${ext}`;
       const storagePath = `${userId}/${bookId}/${safeKey}`;
-      const contentType = getMimeTypeForExt(ext);
 
       const { error: uploadErr } = await supabase.storage
         .from('ebooks')
@@ -1079,14 +1233,26 @@ export const bookService = {
         storagePath,
       };
 
+      const { chapters: _omit, ...bookMeta } = newBook;
+      await offlineDb.saveUploadedBook({
+        id: bookId,
+        book: bookMeta,
+        chapters: cloudChapters,
+        fileName: cleanName,
+        mimeType: contentType,
+        fileBuffer,
+        updatedAt: nowIso,
+      });
+      uploadedBooksCache.set(bookId, newBook);
+
       const adapter = getAdapter();
       adapter.saveBooks([newBook, ...adapter.getBooks()]);
       return newBook;
     }
 
-    // Guest / offline localStorage fallback
+    // Device-local IndexedDB storage (offline-ready for guest or offline user)
     const newBook: Book = {
-      id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: bookId,
       title,
       author,
       format,
@@ -1099,6 +1265,18 @@ export const bookService = {
       createdAt: nowIso,
       fileSizeBytes: file.size,
     };
+
+    const { chapters: _omit, ...bookMeta } = newBook;
+    await offlineDb.saveUploadedBook({
+      id: bookId,
+      book: bookMeta,
+      chapters,
+      fileName: cleanName,
+      mimeType: contentType,
+      fileBuffer,
+      updatedAt: nowIso,
+    });
+    uploadedBooksCache.set(bookId, newBook);
 
     const adapter = getAdapter();
     adapter.saveBooks([newBook, ...adapter.getBooks()]);
@@ -1118,6 +1296,9 @@ export const bookService = {
         throw new Error(`Could not delete book: ${error.message}`);
       }
     }
+
+    uploadedBooksCache.delete(bookId);
+    await offlineDb.deleteUploadedBook(bookId);
 
     const updated = adapter.getBooks().filter((b) => b.id !== bookId);
     adapter.saveBooks(updated);
@@ -1175,17 +1356,39 @@ export const bookService = {
     };
     const next = [entry, ...adapter.getBookmarks()];
     adapter.saveBookmarks(next);
+    localStorageAdapter.saveBookmarks(next);
 
     if (isCloudSyncActive() && supabase && cloudState.userId && isUuid(bookmark.bookId)) {
-      void supabase.from('bookmarks').insert({
-        id: entry.id,
-        user_id: cloudState.userId,
-        book_id: bookmark.bookId,
-        chapter_index: bookmark.chapterIndex,
-        chapter_title: bookmark.chapterTitle,
-        excerpt: bookmark.excerpt,
-        note: bookmark.note ?? null,
-      });
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        void offlineDb.enqueueSync({
+          id: `bm_add:${entry.id}`,
+          kind: 'bookmark_add',
+          payload: entry,
+          createdAt: entry.createdAt,
+        });
+      } else {
+        void supabase
+          .from('bookmarks')
+          .insert({
+            id: entry.id,
+            user_id: cloudState.userId,
+            book_id: bookmark.bookId,
+            chapter_index: bookmark.chapterIndex,
+            chapter_title: bookmark.chapterTitle,
+            excerpt: bookmark.excerpt,
+            note: bookmark.note ?? null,
+          })
+          .then(({ error }) => {
+            if (error) {
+              void offlineDb.enqueueSync({
+                id: `bm_add:${entry.id}`,
+                kind: 'bookmark_add',
+                payload: entry,
+                createdAt: entry.createdAt,
+              });
+            }
+          });
+      }
     }
 
     return next;
@@ -1195,13 +1398,33 @@ export const bookService = {
     const adapter = getAdapter();
     const next = adapter.getBookmarks().filter((b) => b.id !== bookmarkId);
     adapter.saveBookmarks(next);
+    localStorageAdapter.saveBookmarks(next);
 
     if (isCloudSyncActive() && supabase && cloudState.userId && isUuid(bookmarkId)) {
-      void supabase
-        .from('bookmarks')
-        .delete()
-        .eq('id', bookmarkId)
-        .eq('user_id', cloudState.userId);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        void offlineDb.enqueueSync({
+          id: `bm_del:${bookmarkId}`,
+          kind: 'bookmark_del',
+          payload: bookmarkId,
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        void supabase
+          .from('bookmarks')
+          .delete()
+          .eq('id', bookmarkId)
+          .eq('user_id', cloudState.userId)
+          .then(({ error }) => {
+            if (error) {
+              void offlineDb.enqueueSync({
+                id: `bm_del:${bookmarkId}`,
+                kind: 'bookmark_del',
+                payload: bookmarkId,
+                createdAt: new Date().toISOString(),
+              });
+            }
+          });
+      }
     }
 
     return next;
@@ -1525,7 +1748,7 @@ export const translationService = {
       return {
         ok: false,
         errorCode: 'OFFLINE',
-        message: 'You are currently offline. Live translation requires an internet connection.',
+        message: 'Needs internet — you are currently offline. Device-voice reading and playback remain available.',
       };
     }
 
@@ -1818,8 +2041,43 @@ export const translationService = {
 };
 
 // ============================================================================
-// Public-Domain Bible Service (KJV & WEB only)
+// Public-Domain Bible Service (Complete Bundled KJV & WEB Offline + API Fallback)
 // ============================================================================
+type CompactBibleMap = Record<string, Record<string, Array<{ v: number; t: string }>>>;
+const bibleBundleCache: Partial<Record<BibleTranslationId, CompactBibleMap>> = {};
+const bibleBundlePromises: Partial<Record<BibleTranslationId, Promise<CompactBibleMap | null>>> = {};
+
+async function loadBundledBibleArchive(
+  translation: BibleTranslationId
+): Promise<CompactBibleMap | null> {
+  if (bibleBundleCache[translation]) {
+    return bibleBundleCache[translation]!;
+  }
+  if (bibleBundlePromises[translation]) {
+    return bibleBundlePromises[translation]!;
+  }
+
+  const promise = (async (): Promise<CompactBibleMap | null> => {
+    try {
+      const res = await fetch(`/bible/${translation}.zip`);
+      if (!res.ok) return null;
+      const buf = await res.arrayBuffer();
+      const { default: JSZip } = await import('jszip');
+      const zip = await JSZip.loadAsync(buf);
+      const jsonFile = zip.file(`${translation}.json`);
+      if (!jsonFile) return null;
+      const parsed = JSON.parse(await jsonFile.async('text')) as CompactBibleMap;
+      bibleBundleCache[translation] = parsed;
+      return parsed;
+    } catch {
+      return null;
+    }
+  })();
+
+  bibleBundlePromises[translation] = promise;
+  return promise;
+}
+
 export const bibleService = {
   async fetchChapter(
     translation: BibleTranslationId,
@@ -1827,33 +2085,57 @@ export const bibleService = {
     chapter: number
   ): Promise<BibleChapterData> {
     const cacheKey = `${translation}:${bookName.toLowerCase()}:${chapter}`;
+    const meta = BIBLE_VERSIONS[translation];
+
+    // 1. Primary: complete bundled KJV & WEB offline archive (/bible/kjv.zip, /bible/web.zip)
+    const bundledBible = await loadBundledBibleArchive(translation);
+    const bundledVerses = bundledBible?.[bookName]?.[String(chapter)];
+    if (Array.isArray(bundledVerses) && bundledVerses.length > 0) {
+      return {
+        translationId: translation,
+        translationName: meta.name,
+        publicDomainNotice: meta.publicDomainNotice,
+        book: bookName,
+        chapter,
+        verses: bundledVerses.map((item) => ({
+          book: bookName,
+          chapter,
+          verse: item.v,
+          text: item.t,
+        })),
+        source: 'bundled',
+      };
+    }
+
+    // 2. Check IndexedDB & localStorage permanent chapter cache
+    const idbCached = await offlineDb.getBibleChapter(cacheKey);
+    if (idbCached) {
+      return { ...idbCached, source: 'cached' };
+    }
+
     const cache = safeReadJSON<Record<string, BibleChapterData>>(STORAGE_KEYS.BIBLE_CACHE, {});
     if (cache[cacheKey]) {
       return { ...cache[cacheKey], source: 'cached' };
     }
 
-    // 1. Check complete bundled chapter first (e.g., Psalms 23 works offline immediately)
-    const completeBundled = getBundledChapter(translation, bookName, chapter, {
+    const completeSample = getBundledChapter(translation, bookName, chapter, {
       allowPartial: false,
     });
-    if (completeBundled) {
-      return completeBundled;
+    if (completeSample) {
+      return completeSample;
     }
 
-    // 2. If offline, fall back to partial bundled excerpt if available
+    // 3. Fallback: bible-api.com (only if bundled archive missed a chapter)
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const partialOffline = getBundledChapter(translation, bookName, chapter, {
         allowPartial: true,
       });
-      if (partialOffline) {
-        return partialOffline;
-      }
+      if (partialOffline) return partialOffline;
       throw new Error(
-        `${bookName} ${chapter} (${translation.toUpperCase()}) is not in offline cache. Connect to the internet once to download and cache it.`
+        `${bookName} ${chapter} (${translation.toUpperCase()}) is unavailable offline.`
       );
     }
 
-    // 3. Fetch full chapter from bible-api.com (no verse or character cap)
     const baseUrl =
       (import.meta.env.VITE_BIBLE_API_URL as string | undefined)?.trim() ||
       'https://bible-api.com';
@@ -1869,7 +2151,6 @@ export const bibleService = {
         throw new Error(`No verses returned for ${bookName} ${chapter}.`);
       }
 
-      const meta = BIBLE_VERSIONS[translation];
       const chapterData: BibleChapterData = {
         translationId: translation,
         translationName: meta.name,
@@ -1885,6 +2166,7 @@ export const bibleService = {
         source: 'api',
       };
 
+      await offlineDb.saveBibleChapter(cacheKey, chapterData);
       cache[cacheKey] = chapterData;
       safeWriteJSON(STORAGE_KEYS.BIBLE_CACHE, cache);
       return chapterData;
@@ -1892,9 +2174,7 @@ export const bibleService = {
       const partialFallback = getBundledChapter(translation, bookName, chapter, {
         allowPartial: true,
       });
-      if (partialFallback) {
-        return partialFallback;
-      }
+      if (partialFallback) return partialFallback;
       throw err;
     }
   },

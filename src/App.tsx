@@ -8,6 +8,7 @@ import { supabase } from './lib/supabaseClient';
 import {
   authService,
   bookService,
+  flushPendingSyncToSupabase,
   isCloudSyncActive,
   settingsService,
   translationService,
@@ -144,6 +145,19 @@ export default function App() {
       active = false;
       listener.subscription.unsubscribe();
     };
+  }, [refreshAllData]);
+
+  // Flush queued offline progress, bookmarks, and settings when connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      void flushPendingSyncToSupabase().then((syncedCount) => {
+        if (syncedCount > 0) {
+          refreshAllData();
+        }
+      });
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, [refreshAllData]);
 
   useEffect(() => {

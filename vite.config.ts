@@ -22,6 +22,11 @@ export default defineConfig(() => {
           'brand/VoxLingua_Horizontal_Lockup.png',
           'brand/VoxLingua_Dark_Monochrome.png',
           'brand/VoxLingua_White_Monochrome.png',
+          'covers/meditations.png',
+          'covers/aesop.png',
+          'covers/art-of-war.png',
+          'bible/kjv.zip',
+          'bible/web.zip',
         ],
         manifest: {
           id: '/',
@@ -55,8 +60,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,epub}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,epub,zip}'],
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          navigateFallback: '/index.html',
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

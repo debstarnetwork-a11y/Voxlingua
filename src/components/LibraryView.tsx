@@ -109,8 +109,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </h1>
           <p className="mt-1 text-sm text-slate-600">
             {isCloudSynced
-              ? 'Cloud Sync Active — EPUB, PDF, and TXT uploads are parsed in your browser and saved to your private Supabase Storage folder & library.'
-              : 'Guest / Local Mode — Chapters are parsed locally and saved in browser storage. '}
+              ? 'Cloud Sync Active — EPUB, PDF, and TXT uploads are saved on this device/browser (IndexedDB) for offline playback, with metadata & progress synced to your private Supabase library. '
+              : 'Local Device Storage — Uploaded books and parsed chapters are stored on this device/browser (IndexedDB) for offline reading & playback. '}
             {!isCloudSynced && (
               <button
                 type="button"
@@ -120,6 +120,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 Sign in for cloud sync
               </button>
             )}
+          </p>
+          <p className="mt-1 text-xs text-orange-700">
+            Notice: Uploaded files live on this device/browser — clearing browser site data removes local uploads. Use the trash button on any uploaded book to delete it.
           </p>
         </div>
         <button
@@ -180,10 +183,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </button>
         </p>
         <p className="mt-1 text-xs text-slate-500">
-          Max file size 50 MB · DRM-free files only ·{' '}
-          {isCloudSynced
-            ? 'Synced to private per-user Supabase Storage'
-            : 'Saved locally in browser (Guest Mode)'}
+          Max file size 50 MB · DRM-free files only · Saved on this device (IndexedDB) for offline playback; clearing browser data removes local uploads
         </p>
       </div>
 

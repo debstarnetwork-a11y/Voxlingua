@@ -11,8 +11,10 @@ import {
   Share2,
   Square,
   Trash2,
+  WifiOff,
 } from 'lucide-react';
 import { AppSettings, Book, LanguageOption, TranslationRecord } from '../types';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { translationService, ttsService } from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
 import { Waveform } from './Waveform';
@@ -50,6 +52,7 @@ export const TranslateView: React.FC<TranslateViewProps> = ({
   const [history, setHistory] = useState<TranslationRecord[]>(() =>
     translationService.getHistory()
   );
+  const isOnline = useOnlineStatus();
 
   useEffect(() => {
     if (initialText) {
@@ -177,6 +180,21 @@ export const TranslateView: React.FC<TranslateViewProps> = ({
           </select>
         </div>
       </div>
+
+      {/* Offline Notice */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="flex items-center gap-3 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm text-orange-900"
+        >
+          <WifiOff className="h-4 w-4 shrink-0 text-orange-600" aria-hidden="true" />
+          <span>
+            <strong>Needs internet:</strong> You are offline, so live translation is unavailable.
+            Your library books, bundled KJV &amp; WEB Bibles, and device voices still read and play
+            offline.
+          </span>
+        </div>
+      )}
 
       {/* Honest BYOK Setup Instructions when no key is configured */}
       {!hasAnyKey && (
