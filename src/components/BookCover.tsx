@@ -44,7 +44,7 @@ export const BookCover: React.FC<BookCoverProps> = ({ book, size = 'md' }) => {
       aria-hidden="true"
     >
       <span className="text-[10px] font-mono-tabular uppercase tracking-wider text-white/80">
-        {book.format === 'builtin' ? 'Classic' : book.format}
+        {book.isPublicDomain ? 'Classic' : book.format}
       </span>
       <div>
         <span className="block h-0.5 w-6 bg-orange-400 rounded-full mb-1" />

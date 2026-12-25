@@ -10,6 +10,7 @@ import {
   Square,
   Upload,
 } from 'lucide-react';
+import { formatBookChapterCount } from '../data/sampleBooks';
 import { AppRoute, Book, ReadingProgress } from '../types';
 import { BookCover } from './BookCover';
 import { BrandMark } from './BrandMark';
@@ -70,7 +71,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
     });
   };
 
-  const featuredBooks = books.slice(0, 3);
+  const featuredBooks = books
+    .filter((b) => b.active !== false && (b.featured || b.isPublicDomain))
+    .slice(0, 3);
 
   return (
     <div className="animate-page-enter bg-white text-slate-900">
@@ -232,10 +235,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         {book.author}
                       </p>
                       <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-                        <span>{book.chapters.length} chapters</span>
+                        <span>{formatBookChapterCount(book)}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-tabular">{pct}% read</span>
                       </div>
+                      {book.creditLine && (
+                        <p className="mt-1 text-[11px] text-slate-500 line-clamp-1">
+                          {book.creditLine}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <p className="mt-4 text-sm text-slate-600 line-clamp-2">

@@ -8,6 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { formatBookChapterCount } from '../data/sampleBooks';
 import { Book, ReadingProgress } from '../types';
 import { BookCover } from './BookCover';
 
@@ -79,8 +80,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         b.description.toLowerCase().includes(q);
       if (!matchesSearch) return false;
 
-      if (filterMode === 'uploaded') return b.format !== 'builtin';
-      if (filterMode === 'builtin') return b.format === 'builtin';
+      if (filterMode === 'uploaded') return !b.isPublicDomain;
+      if (filterMode === 'builtin') return Boolean(b.isPublicDomain);
       if (filterMode === 'in_progress') {
         const p = progressMap[b.id]?.overallPercent ?? 0;
         return p > 0 && p < 100;
@@ -320,16 +321,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         {book.author}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span>{book.chapters.length} chapters</span>
+                        <span>{formatBookChapterCount(book)}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="uppercase">{book.format === 'builtin' ? 'Public Domain' : book.format}</span>
+                        <span className="uppercase">{book.isPublicDomain ? 'Public Domain' : book.format}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-tabular font-semibold text-blue-700">{pct}%</span>
                       </div>
                     </div>
                   </div>
 
-                  <p className="mt-4 text-sm text-slate-600 line-clamp-2">
+                  {book.creditLine && (
+                    <p className="mt-3 text-xs font-medium text-blue-800 line-clamp-2">
+                      {book.creditLine}
+                    </p>
+                  )}
+
+                  <p className="mt-2.5 text-sm text-slate-600 line-clamp-2">
                     {book.description}
                   </p>
                 </div>

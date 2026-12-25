@@ -104,11 +104,18 @@ export default function App() {
     setBookmarks(bookService.getBookmarks());
     setSettings(settingsService.getSettings());
     setLanguages(translationService.getLanguages(false));
+    void bookService.hydrateDefaultBooks().then((hydrated) => {
+      setBooks(hydrated);
+    });
   }, []);
 
-  // Restore Supabase Auth session on mount and subscribe to auth changes
+  // Restore Supabase Auth session on mount, hydrate bundled EPUBs, and subscribe to auth changes
   useEffect(() => {
     let active = true;
+
+    void bookService.hydrateDefaultBooks().then((hydrated) => {
+      if (active) setBooks(hydrated);
+    });
 
     const hydrateSession = async () => {
       const restored = await authService.restoreSession();
@@ -324,17 +331,6 @@ export default function App() {
             aria-label="Mobile navigation"
             className="md:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-1"
           >
-            <button
-              type="button"
-              onClick={() => navigateTo('home')}
-              className={`block w-full text-left rounded-lg px-3 py-2 text-sm font-medium ${
-                route === 'home'
-                  ? 'bg-blue-50 text-blue-800 font-semibold'
-                  : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              Home
-            </button>
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}

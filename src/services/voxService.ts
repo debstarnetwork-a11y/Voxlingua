@@ -3,7 +3,10 @@ import {
   getBundledChapter,
 } from '../data/bibleData';
 import { WORLD_LANGUAGES } from '../data/languages';
-import { SAMPLE_PUBLIC_DOMAIN_BOOKS } from '../data/sampleBooks';
+import {
+  DEFAULT_PUBLIC_DOMAIN_BOOKS,
+} from '../data/sampleBooks';
+import { parseEpubArrayBuffer } from './parsers/epubParser';
 import {
   isSupabaseConfigured,
   supabase,
@@ -109,29 +112,51 @@ function isUuid(value: string): boolean {
   return UUID_REGEX.test(value);
 }
 
+const parsedEpubChaptersCache = new Map<string, Chapter[]>();
+
+function mergeDefaultBooksMetadata(stored: Book[] | null): Book[] {
+  const userBooks = (stored || []).filter(
+    (b) => !b.isPublicDomain && !b.id.startsWith('pd-')
+  );
+  const defaults = DEFAULT_PUBLIC_DOMAIN_BOOKS.map((def) => {
+    const existingMeta = (stored || []).find(
+      (b) => b.id === def.id || b.slug === def.slug
+    );
+    const cachedChapters = def.epubUrl
+      ? parsedEpubChaptersCache.get(def.epubUrl) || []
+      : [];
+    return {
+      ...def,
+      featured: existingMeta ? existingMeta.featured : def.featured,
+      chapters: cachedChapters,
+    };
+  });
+  return [...userBooks, ...defaults];
+}
+
 export const localStorageAdapter: StorageAdapter = {
   getBooks() {
     const existing = safeReadJSON<Book[] | null>(STORAGE_KEYS.BOOKS, null);
+    const merged = mergeDefaultBooksMetadata(existing);
     if (!existing) {
-      safeWriteJSON(STORAGE_KEYS.BOOKS, SAMPLE_PUBLIC_DOMAIN_BOOKS);
-      return SAMPLE_PUBLIC_DOMAIN_BOOKS;
+      safeWriteJSON(
+        STORAGE_KEYS.BOOKS,
+        merged.map((b) => (b.epubUrl ? { ...b, chapters: [] } : b))
+      );
     }
-    let updated = false;
-    const synced = existing.map((book) => {
-      const sample = SAMPLE_PUBLIC_DOMAIN_BOOKS.find((s) => s.id === book.id);
-      if (sample?.coverImageUrl && book.coverImageUrl !== sample.coverImageUrl) {
-        updated = true;
-        return { ...book, coverImageUrl: sample.coverImageUrl };
-      }
-      return book;
-    });
-    if (updated) {
-      safeWriteJSON(STORAGE_KEYS.BOOKS, synced);
-    }
-    return synced;
+    return merged;
   },
   saveBooks(books) {
-    safeWriteJSON(STORAGE_KEYS.BOOKS, books);
+    for (const b of books) {
+      if (b.epubUrl && b.chapters.length > 0) {
+        parsedEpubChaptersCache.set(b.epubUrl, b.chapters);
+      }
+    }
+    // Store metadata-only for bundled/catalogue EPUBs (never duplicate book text into localStorage)
+    const storable = books.map((b) =>
+      b.epubUrl ? { ...b, chapters: [] } : b
+    );
+    safeWriteJSON(STORAGE_KEYS.BOOKS, storable);
   },
   getProgressMap() {
     return safeReadJSON<Record<string, ReadingProgress>>(STORAGE_KEYS.PROGRESS, {});
@@ -316,7 +341,12 @@ async function persistProgressToSupabase(progress: ReadingProgress): Promise<voi
 
 export const supabaseAdapter: StorageAdapter = {
   getBooks() {
-    return cloudState.books.length > 0 ? cloudState.books : SAMPLE_PUBLIC_DOMAIN_BOOKS;
+    return cloudState.books.length > 0
+      ? cloudState.books
+      : DEFAULT_PUBLIC_DOMAIN_BOOKS.map((b) => ({
+          ...b,
+          chapters: b.epubUrl ? parsedEpubChaptersCache.get(b.epubUrl) || [] : [],
+        }));
   },
   saveBooks(books) {
     cloudState.books = books;
@@ -479,37 +509,61 @@ export async function syncCloudDataForUser(
   }
 
   if (!booksRes.error && Array.isArray(booksRes.data) && booksRes.data.length > 0) {
-    cloudState.books = (booksRes.data as Array<Record<string, unknown>>).map((row) => {
-      const id = String(row.id);
-      const slug = row.slug ? String(row.slug) : null;
-      let chapters = chaptersByBook.get(id) || [];
-      if (chapters.length === 0 && slug) {
-        const sample = SAMPLE_PUBLIC_DOMAIN_BOOKS.find((s) => s.id === slug);
-        if (sample) {
-          chapters = sample.chapters;
-        }
-      }
-      return {
-        id,
-        userId: row.user_id ? String(row.user_id) : null,
-        slug,
-        title: String(row.title),
-        author: String(row.author),
-        format: (row.format as Book['format']) || 'builtin',
-        language: String(row.language || 'English'),
-        description: String(row.description || ''),
-        coverVariant: (row.cover_variant as Book['coverVariant']) || 'blue',
-        coverImageUrl: row.cover_image_url ? String(row.cover_image_url) : undefined,
-        featured: Boolean(row.featured),
-        isPublicDomain: Boolean(row.is_public_domain),
-        chapters,
-        createdAt: String(row.created_at || new Date().toISOString()),
-        fileSizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
-        storagePath: row.storage_path ? String(row.storage_path) : null,
-      };
-    });
+    cloudState.books = (booksRes.data as Array<Record<string, unknown>>)
+      .map((row) => {
+        const id = String(row.id);
+        const slug = row.slug ? String(row.slug) : null;
+        const defaultMeta = slug
+          ? DEFAULT_PUBLIC_DOMAIN_BOOKS.find((s) => s.slug === slug || s.id === slug)
+          : undefined;
+        const epubUrl = row.epub_url
+          ? String(row.epub_url)
+          : defaultMeta?.epubUrl;
+        const isPublicDomain = Boolean(row.is_public_domain);
+        const chapters =
+          isPublicDomain && epubUrl
+            ? parsedEpubChaptersCache.get(epubUrl) || []
+            : chaptersByBook.get(id) || [];
+
+        return {
+          id,
+          userId: row.user_id ? String(row.user_id) : null,
+          slug,
+          title: String(row.title),
+          author: String(row.author),
+          translator: row.translator
+            ? String(row.translator)
+            : defaultMeta?.translator,
+          creditLine: row.credit_line
+            ? String(row.credit_line)
+            : defaultMeta?.creditLine,
+          epubUrl,
+          format: (row.format as Book['format']) || (epubUrl ? 'epub' : 'builtin'),
+          language: String(row.language || 'English'),
+          description: String(row.description || defaultMeta?.description || ''),
+          coverVariant:
+            (row.cover_variant as Book['coverVariant']) ||
+            defaultMeta?.coverVariant ||
+            'blue',
+          coverImageUrl: row.cover_image_url
+            ? String(row.cover_image_url)
+            : defaultMeta?.coverImageUrl,
+          featured: Boolean(row.featured),
+          isPublicDomain,
+          active: row.active !== undefined ? Boolean(row.active) : true,
+          sortOrder: Number(row.sort_order ?? defaultMeta?.sortOrder ?? 0),
+          chapters,
+          createdAt: String(row.created_at || new Date().toISOString()),
+          fileSizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
+          storagePath: row.storage_path ? String(row.storage_path) : null,
+        };
+      })
+      .filter((b) => !b.isPublicDomain || b.active !== false);
   } else {
-    cloudState.books = SAMPLE_PUBLIC_DOMAIN_BOOKS;
+    cloudState.books = DEFAULT_PUBLIC_DOMAIN_BOOKS.map((b) => ({
+      ...b,
+      chapters: b.epubUrl ? parsedEpubChaptersCache.get(b.epubUrl) || [] : [],
+    }));
   }
 
   if (!bookmarksRes.error && Array.isArray(bookmarksRes.data)) {
@@ -841,6 +895,44 @@ export const bookService = {
 
   getBookById(id: string): Book | undefined {
     return getAdapter().getBooks().find((b) => b.id === id);
+  },
+
+  async hydrateDefaultBooks(): Promise<Book[]> {
+    const adapter = getAdapter();
+    const current = adapter.getBooks();
+    const needsParse = current.filter(
+      (b) => b.epubUrl && b.chapters.length === 0
+    );
+    if (needsParse.length === 0) return current;
+
+    await Promise.all(
+      needsParse.map(async (book) => {
+        if (!book.epubUrl) return;
+        const cached = parsedEpubChaptersCache.get(book.epubUrl);
+        if (cached && cached.length > 0) return;
+        try {
+          const res = await fetch(book.epubUrl);
+          if (!res.ok) return;
+          const buffer = await res.arrayBuffer();
+          const parsed = await parseEpubArrayBuffer(buffer, book.title);
+          parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
+        } catch (err) {
+          console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
+        }
+      })
+    );
+
+    const refreshed = adapter.getBooks().map((b) => {
+      if (b.epubUrl && b.chapters.length === 0) {
+        const parsed = parsedEpubChaptersCache.get(b.epubUrl);
+        if (parsed && parsed.length > 0) {
+          return { ...b, chapters: parsed };
+        }
+      }
+      return b;
+    });
+    adapter.saveBooks(refreshed);
+    return refreshed;
   },
 
   async importBookFile(file: File): Promise<Book> {

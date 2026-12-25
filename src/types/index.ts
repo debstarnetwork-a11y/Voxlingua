@@ -28,6 +28,9 @@ export interface Book {
   slug?: string | null;
   title: string;
   author: string;
+  translator?: string;
+  creditLine?: string;
+  epubUrl?: string;
   format: BookFormat;
   language: string;
   description: string;
@@ -35,6 +38,8 @@ export interface Book {
   coverImageUrl?: string;
   featured: boolean;
   isPublicDomain?: boolean;
+  active?: boolean;
+  sortOrder?: number;
   chapters: Chapter[];
   createdAt: string;
   fileSizeBytes?: number;

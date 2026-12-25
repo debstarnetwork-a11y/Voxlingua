@@ -8,6 +8,7 @@ import {
   Headphones,
   Languages,
   List,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -351,6 +352,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         <h1 className="text-2xl font-bold text-slate-900">No book selected</h1>
         <p className="mt-2 text-sm text-slate-600">
           Add or select a book from your Library to start reading and listening.
+        </p>
+      </div>
+    );
+  }
+
+  if (book.chapters.length === 0 && book.epubUrl) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-20 flex flex-col items-center justify-center gap-3 text-center">
+        <Loader2 className="h-6 w-6 animate-spin text-blue-700" aria-hidden="true" />
+        <h1 className="text-lg font-bold text-slate-900">Loading {book.title}...</h1>
+        <p className="text-sm text-slate-600">
+          Parsing complete chapters from the bundled EPUB.
         </p>
       </div>
     );
@@ -839,6 +852,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight">
                 {currentChapter?.title}
               </h1>
+              {book.creditLine && (
+                <p className={`mt-1.5 text-xs ${mutedTextClass}`}>{book.creditLine}</p>
+              )}
             </header>
 
             <div
