@@ -22,7 +22,12 @@ import {
   BibleTranslationId,
   LanguageOption,
 } from '../types';
-import { bibleService, translationService, ttsService } from '../services/voxService';
+import {
+  bibleService,
+  chunkTextForSpeech,
+  translationService,
+  ttsService,
+} from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
 import { Waveform } from './Waveform';
 
@@ -32,6 +37,15 @@ interface BibleViewProps {
   onUpdateSettings: (next: AppSettings) => void;
   onGoToTranslate: (text: string) => void;
   onGoToSettings: () => void;
+}
+
+interface BibleSpeechPhase {
+  phaseIndex: number;
+  verseIndex: number;
+  verseNumber: number;
+  chunkIndex: number;
+  chunkTotal: number;
+  text: string;
 }
 
 export const BibleView: React.FC<BibleViewProps> = ({
@@ -50,11 +64,20 @@ export const BibleView: React.FC<BibleViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Audio playback state
+  // Sequential phase-based audio playback state
+  const [activePhaseIndex, setActivePhaseIndex] = useState<number | null>(null);
   const [activeVerseNum, setActiveVerseNum] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [continuousPlay, setContinuousPlay] = useState(false);
+  const [chapterCompleted, setChapterCompleted] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+
   const playbackRef = useRef(0);
+  const autoPlayOnLoadRef = useRef(false);
+  const continuousPlayRef = useRef(continuousPlay);
+  continuousPlayRef.current = continuousPlay;
+  const verseRefs = useRef<Record<number, HTMLLIElement | null>>({});
 
   // Inline verse/chapter translation
   const [targetLangCode, setTargetLangCode] = useState(
@@ -75,17 +98,170 @@ export const BibleView: React.FC<BibleViewProps> = ({
     [translationId]
   );
 
+  // Build ordered <=200-char phases across ALL verses (no verse or character cap)
+  const phases = useMemo<BibleSpeechPhase[]>(() => {
+    if (!chapterData) return [];
+    const list: BibleSpeechPhase[] = [];
+    chapterData.verses.forEach((v, verseIndex) => {
+      const chunks = chunkTextForSpeech(v.text, 200);
+      const safeChunks = chunks.length > 0 ? chunks : [v.text];
+      safeChunks.forEach((chunkText, chunkIndex) => {
+        list.push({
+          phaseIndex: list.length,
+          verseIndex,
+          verseNumber: v.verse,
+          chunkIndex,
+          chunkTotal: safeChunks.length,
+          text: chunkText,
+        });
+      });
+    });
+    return list;
+  }, [chapterData]);
+
+  const stopAudio = (preserveCompleted = false) => {
+    playbackRef.current += 1;
+    ttsService.stop();
+    setIsPlaying(false);
+    setIsPaused(false);
+    if (!preserveCompleted) {
+      setActivePhaseIndex(null);
+      setActiveVerseNum(null);
+      setChapterCompleted(false);
+      setTtsNotice(null);
+    }
+  };
+
+  const advanceToNextChapter = (currentBook: string, currentChapter: number): boolean => {
+    const bookIdx = BIBLE_BOOKS.findIndex((b) => b.name === currentBook);
+    if (bookIdx === -1) return false;
+    const meta = BIBLE_BOOKS[bookIdx];
+    if (currentChapter < meta.chapters) {
+      autoPlayOnLoadRef.current = true;
+      setChapterNum(currentChapter + 1);
+      return true;
+    }
+    if (bookIdx + 1 < BIBLE_BOOKS.length) {
+      autoPlayOnLoadRef.current = true;
+      setBookName(BIBLE_BOOKS[bookIdx + 1].name);
+      setChapterNum(1);
+      return true;
+    }
+    return false;
+  };
+
+  const playFromPhaseIndex = (
+    startPhaseIdx: number,
+    overridePhases?: BibleSpeechPhase[],
+    overrideChapterData?: BibleChapterData
+  ) => {
+    const targetPhases = overridePhases ?? phases;
+    const targetData = overrideChapterData ?? chapterData;
+    if (!targetData || targetPhases.length === 0) return;
+
+    if (!ttsService.isSupported()) {
+      setTtsNotice('Speech synthesis is not supported in this browser.');
+      return;
+    }
+
+    const clampedStart = Math.max(0, Math.min(startPhaseIdx, targetPhases.length - 1));
+    const session = ++playbackRef.current;
+    setIsPlaying(true);
+    setIsPaused(false);
+    setChapterCompleted(false);
+    setTtsNotice(null);
+
+    const speakPhase = (phaseIdx: number, isFirstInSession: boolean) => {
+      if (playbackRef.current !== session) return;
+
+      if (phaseIdx >= targetPhases.length) {
+        if (
+          continuousPlayRef.current &&
+          advanceToNextChapter(targetData.book, targetData.chapter)
+        ) {
+          return;
+        }
+        playbackRef.current += 1;
+        setIsPlaying(false);
+        setIsPaused(false);
+        setChapterCompleted(true);
+        return;
+      }
+
+      const phase = targetPhases[phaseIdx];
+      setActivePhaseIndex(phaseIdx);
+      setActiveVerseNum(phase.verseNumber);
+
+      const verseEl = verseRefs.current[phase.verseNumber];
+      if (verseEl && typeof verseEl.scrollIntoView === 'function') {
+        verseEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+
+      ttsService.speakText(phase.text, {
+        voiceURI: settings.defaultVoiceURI,
+        rate: settings.speechRate,
+        pitch: settings.speechPitch,
+        cancelPrevious: isFirstInSession,
+        onEnd: () => {
+          if (playbackRef.current === session) {
+            speakPhase(phaseIdx + 1, false);
+          }
+        },
+        onError: (reason) => {
+          console.warn(
+            `[VoxLingua Bible TTS] Phase ${phaseIdx + 1}/${targetPhases.length} (v.${phase.verseNumber}) error:`,
+            reason
+          );
+          if (playbackRef.current === session) {
+            setTtsNotice(
+              `Speech notice at verse ${phase.verseNumber} (${reason}) — continuing to next phase.`
+            );
+            speakPhase(phaseIdx + 1, false);
+          }
+        },
+      });
+    };
+
+    speakPhase(clampedStart, true);
+  };
+
+  const playFromVerseIndex = (verseIdx: number) => {
+    const firstPhase = phases.find((p) => p.verseIndex === verseIdx);
+    playFromPhaseIndex(firstPhase ? firstPhase.phaseIndex : 0);
+  };
+
   const loadChapter = async (
     tr: BibleTranslationId,
     bk: string,
     ch: number
   ) => {
+    const shouldAutoPlay = autoPlayOnLoadRef.current;
+    autoPlayOnLoadRef.current = false;
     setLoading(true);
     setErrorMsg(null);
     stopAudio();
     try {
       const data = await bibleService.fetchChapter(tr, bk, ch);
       setChapterData(data);
+
+      if (shouldAutoPlay && data.verses.length > 0) {
+        const nextPhases: BibleSpeechPhase[] = [];
+        data.verses.forEach((v, verseIndex) => {
+          const chunks = chunkTextForSpeech(v.text, 200);
+          const safeChunks = chunks.length > 0 ? chunks : [v.text];
+          safeChunks.forEach((chunkText, chunkIndex) => {
+            nextPhases.push({
+              phaseIndex: nextPhases.length,
+              verseIndex,
+              verseNumber: v.verse,
+              chunkIndex,
+              chunkTotal: safeChunks.length,
+              text: chunkText,
+            });
+          });
+        });
+        setTimeout(() => playFromPhaseIndex(0, nextPhases, data), 40);
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Failed to load Bible chapter.'
@@ -104,53 +280,23 @@ export const BibleView: React.FC<BibleViewProps> = ({
     };
   }, [translationId, bookName, chapterNum]);
 
-  const stopAudio = () => {
-    playbackRef.current += 1;
-    ttsService.stop();
-    setIsPlaying(false);
-    setIsPaused(false);
-    setActiveVerseNum(null);
-  };
-
-  const playFromVerseIndex = (startIdx: number) => {
-    if (!chapterData || chapterData.verses.length === 0) return;
-    const session = ++playbackRef.current;
-    setIsPlaying(true);
-    setIsPaused(false);
-
-    const speakIdx = (idx: number) => {
-      if (playbackRef.current !== session) return;
-      if (idx >= chapterData.verses.length) {
-        stopAudio();
-        return;
-      }
-      const v = chapterData.verses[idx];
-      setActiveVerseNum(v.verse);
-      ttsService.speakText(v.text, {
-        voiceURI: settings.defaultVoiceURI,
-        rate: settings.speechRate,
-        pitch: settings.speechPitch,
-        onEnd: () => {
-          if (playbackRef.current === session) {
-            speakIdx(idx + 1);
-          }
-        },
-        onError: () => stopAudio(),
-      });
-    };
-
-    speakIdx(startIdx);
-  };
+  // Cancel active/pending phases if default voice changes
+  useEffect(() => {
+    if (isPlaying || isPaused) {
+      stopAudio();
+    }
+  }, [settings.defaultVoiceURI]);
 
   const handleTogglePlay = () => {
     if (isPlaying && !isPaused) {
-      ttsService.pause();
+      // Pause at current phase without discarding position
+      playbackRef.current += 1;
+      ttsService.stop();
       setIsPaused(true);
     } else if (isPlaying && isPaused) {
-      ttsService.resume();
-      setIsPaused(false);
+      playFromPhaseIndex(activePhaseIndex ?? 0);
     } else {
-      playFromVerseIndex(0);
+      playFromPhaseIndex(0);
     }
   };
 
@@ -170,6 +316,14 @@ export const BibleView: React.FC<BibleViewProps> = ({
   };
 
   const versionMeta = BIBLE_VERSIONS[translationId];
+  const totalVerses = chapterData?.verses.length ?? 0;
+  const activePhase =
+    activePhaseIndex !== null ? phases[activePhaseIndex] ?? null : null;
+  const currentVersePos = activePhase ? activePhase.verseIndex + 1 : 0;
+  const progressPct =
+    phases.length > 0 && activePhaseIndex !== null
+      ? Math.round(((activePhaseIndex + 1) / phases.length) * 100)
+      : 0;
 
   return (
     <div className="animate-page-enter mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
@@ -193,6 +347,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
               key={id}
               type="button"
               onClick={() => {
+                stopAudio();
                 setTranslationId(id);
                 onUpdateSettings({ ...settings, bibleTranslation: id });
               }}
@@ -222,12 +377,13 @@ export const BibleView: React.FC<BibleViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                stopAudio();
                 ttsService.speakText(dailyVerse.text, {
                   voiceURI: settings.defaultVoiceURI,
                   rate: settings.speechRate,
-                })
-              }
+                });
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-orange-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-orange-600"
             >
               <Headphones className="h-3.5 w-3.5" /> Listen
@@ -244,6 +400,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
             <button
               type="button"
               onClick={() => {
+                stopAudio();
                 setBookName(dailyVerse.book);
                 setChapterNum(dailyVerse.chapter);
               }}
@@ -256,109 +413,165 @@ export const BibleView: React.FC<BibleViewProps> = ({
       </section>
 
       {/* Navigation, Audio & Translation Toolbar */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 rounded-xl border border-slate-200 bg-white p-4">
-        <div className="xl:col-span-5 flex flex-wrap items-center gap-3">
-          <select
-            value={bookName}
-            onChange={(e) => {
-              setBookName(e.target.value);
-              setChapterNum(1);
-            }}
-            aria-label="Select Bible book"
-            className="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
-          >
-            <optgroup label="Old Testament (39 Books)">
-              {BIBLE_BOOKS.filter((b) => b.testament === 'OT').map((b) => (
-                <option key={b.id} value={b.name}>
-                  {b.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="New Testament (27 Books)">
-              {BIBLE_BOOKS.filter((b) => b.testament === 'NT').map((b) => (
-                <option key={b.id} value={b.name}>
-                  {b.name}
-                </option>
-              ))}
-            </optgroup>
-          </select>
-
-          <select
-            value={chapterNum}
-            onChange={(e) => setChapterNum(parseInt(e.target.value, 10))}
-            aria-label="Select chapter"
-            className="w-32 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular font-semibold text-slate-900"
-          >
-            {Array.from({ length: selectedBookMeta.chapters }, (_, i) => i + 1).map(
-              (num) => (
-                <option key={num} value={num}>
-                  Ch. {num}
-                </option>
-              )
-            )}
-          </select>
-        </div>
-
-        <div className="xl:col-span-7 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!chapterData || loading}
-              onClick={handleTogglePlay}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-40"
-            >
-              {isPlaying && !isPaused ? (
-                <>
-                  <Pause className="h-3.5 w-3.5 fill-current" /> Pause
-                </>
-              ) : isPaused ? (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" /> Resume
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" /> Listen Chapter
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              disabled={!isPlaying && !isPaused}
-              onClick={stopAudio}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" /> Stop
-            </button>
-            <Waveform isPlaying={isPlaying && !isPaused} bars={8} />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <LanguageSelector
-              languages={languages}
-              value={targetLangCode}
-              onChange={setTargetLangCode}
-              id="bible-translate-lang"
-              className="w-44"
-            />
-            <button
-              type="button"
-              disabled={!chapterData || translating}
-              onClick={() => {
-                if (!chapterData) return;
-                const fullText = chapterData.verses
-                  .map((v) => `${v.verse}. ${v.text}`)
-                  .join('\n');
-                void handleTranslateContent(
-                  `${chapterData.book} ${chapterData.chapter} (${versionMeta.shortName})`,
-                  fullText.slice(0, 3500)
-                );
+      <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="xl:col-span-4 flex flex-wrap items-center gap-3">
+            <select
+              value={bookName}
+              onChange={(e) => {
+                stopAudio();
+                setBookName(e.target.value);
+                setChapterNum(1);
               }}
-              className="rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-40 whitespace-nowrap"
+              aria-label="Select Bible book"
+              className="flex-1 min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
             >
-              {translating ? 'Translating...' : 'Translate Chapter'}
-            </button>
+              <optgroup label="Old Testament (39 Books)">
+                {BIBLE_BOOKS.filter((b) => b.testament === 'OT').map((b) => (
+                  <option key={b.id} value={b.name}>
+                    {b.name}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="New Testament (27 Books)">
+                {BIBLE_BOOKS.filter((b) => b.testament === 'NT').map((b) => (
+                  <option key={b.id} value={b.name}>
+                    {b.name}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+
+            <select
+              value={chapterNum}
+              onChange={(e) => {
+                stopAudio();
+                setChapterNum(parseInt(e.target.value, 10));
+              }}
+              aria-label="Select chapter"
+              className="w-28 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular font-semibold text-slate-900"
+            >
+              {Array.from({ length: selectedBookMeta.chapters }, (_, i) => i + 1).map(
+                (num) => (
+                  <option key={num} value={num}>
+                    Ch. {num}
+                  </option>
+                )
+              )}
+            </select>
+          </div>
+
+          <div className="xl:col-span-8 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!chapterData || loading}
+                onClick={handleTogglePlay}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-700 disabled:opacity-40 whitespace-nowrap"
+              >
+                {isPlaying && !isPaused ? (
+                  <>
+                    <Pause className="h-3.5 w-3.5 fill-current" /> Pause
+                  </>
+                ) : isPaused ? (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" /> Resume
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" /> Listen Chapter
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={!isPlaying && !isPaused && !chapterCompleted}
+                onClick={() => stopAudio()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" /> Stop
+              </button>
+              <Waveform isPlaying={isPlaying && !isPaused} bars={8} />
+
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer ml-1">
+                <input
+                  type="checkbox"
+                  checked={continuousPlay}
+                  onChange={(e) => setContinuousPlay(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-blue-700"
+                />
+                <span className="whitespace-nowrap">Auto-next chapter</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <LanguageSelector
+                languages={languages}
+                value={targetLangCode}
+                onChange={setTargetLangCode}
+                id="bible-translate-lang"
+                className="w-40 sm:w-44"
+              />
+              <button
+                type="button"
+                disabled={!chapterData || translating}
+                onClick={() => {
+                  if (!chapterData) return;
+                  const fullText = chapterData.verses
+                    .map((v) => `${v.verse}. ${v.text}`)
+                    .join('\n');
+                  void handleTranslateContent(
+                    `${chapterData.book} ${chapterData.chapter} (${versionMeta.shortName})`,
+                    fullText.slice(0, 3500)
+                  );
+                }}
+                className="rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                {translating ? 'Translating...' : 'Translate Chapter'}
+              </button>
+            </div>
           </div>
         </div>
+
+        {/* Live Chapter Reading Progress Bar */}
+        {chapterData && totalVerses > 0 && (isPlaying || isPaused || chapterCompleted) && (
+          <div
+            aria-live="polite"
+            className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-slate-700">
+              <span className="font-mono-tabular font-semibold text-blue-800">
+                Verse {currentVersePos} of {totalVerses}
+              </span>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <span className="font-mono-tabular text-slate-500">
+                Phase {(activePhaseIndex ?? 0) + 1} of {phases.length} ({progressPct}%)
+              </span>
+              {isPaused && (
+                <span className="rounded bg-orange-100 px-2 py-0.5 font-semibold text-orange-800">
+                  Paused
+                </span>
+              )}
+              {chapterCompleted && (
+                <span className="rounded bg-blue-100 px-2 py-0.5 font-semibold text-blue-800">
+                  Chapter complete ({totalVerses} of {totalVerses} verses read)
+                </span>
+              )}
+            </div>
+            <div className="w-full sm:w-48 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-blue-600 to-orange-500 transition-all"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {ttsNotice && (
+          <p role="status" className="text-xs text-orange-700">
+            {ttsNotice}
+          </p>
+        )}
       </div>
 
       {/* Inline Translation Result */}
@@ -392,6 +605,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
                     onClick={() => {
                       const langObj = languages.find((l) => l.code === targetLangCode);
                       if (translatedText) {
+                        stopAudio();
                         ttsService.speakText(translatedText, {
                           lang: langObj?.bcp47,
                           rate: settings.speechRate,
@@ -423,7 +637,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
       )}
 
       {/* Chapter Verses Surface */}
-      <article className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
+      <article className="rounded-xl border border-slate-200 bg-white p-5 sm:p-8">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-600">
             <Loader2 className="h-5 w-5 animate-spin text-blue-700" />
@@ -456,7 +670,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
                   {chapterData.book} {chapterData.chapter}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {chapterData.translationName} · Public Domain · Source:{' '}
+                  {chapterData.translationName} · Public Domain · {totalVerses} verses · Source:{' '}
                   {chapterData.source === 'bundled'
                     ? 'Bundled offline scripture'
                     : chapterData.source === 'cached'
@@ -472,8 +686,11 @@ export const BibleView: React.FC<BibleViewProps> = ({
                 return (
                   <li
                     key={v.verse}
+                    ref={(el) => {
+                      verseRefs.current[v.verse] = el;
+                    }}
                     className={`group flex items-start justify-between gap-4 rounded-lg p-3 transition-colors ${
-                      isActive ? 'bg-orange-50' : 'hover:bg-slate-50'
+                      isActive ? 'bg-orange-50 ring-1 ring-orange-300' : 'hover:bg-slate-50'
                     }`}
                   >
                     <p className="font-serif-reader text-base sm:text-lg text-slate-900 leading-relaxed">

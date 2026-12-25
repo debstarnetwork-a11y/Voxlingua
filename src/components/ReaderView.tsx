@@ -228,7 +228,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       playStartTimestampRef.current = Date.now();
     }
 
-    const playNext = (idx: number) => {
+    const playNext = (idx: number, isFirstInSession: boolean) => {
       if (playbackSessionRef.current !== sessionId) return;
       if (idx >= targetSentences.length) {
         // End of chapter reached
@@ -253,39 +253,43 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         voiceURI: selectedVoiceURI,
         rate: settings.speechRate,
         pitch: settings.speechPitch,
+        cancelPrevious: isFirstInSession,
         onEnd: () => {
           if (playbackSessionRef.current === sessionId) {
-            playNext(idx + 1);
+            playNext(idx + 1, false);
           }
         },
         onError: (reason) => {
+          console.warn(
+            `[VoxLingua Reader TTS] Phase ${idx + 1}/${targetSentences.length} error:`,
+            reason
+          );
           if (playbackSessionRef.current === sessionId) {
-            setTtsError(reason);
-            stopAudio();
+            setTtsError(`${reason} — skipped to next phase.`);
+            playNext(idx + 1, false);
           }
         },
       });
     };
 
-    playNext(startIdx);
+    playNext(startIdx, true);
   };
 
   const handlePlayPause = () => {
     if (isPlaying && !isPaused) {
-      ttsService.pause();
+      playbackSessionRef.current += 1;
+      ttsService.stop();
       setIsPaused(true);
       recordElapsedAudio();
     } else if (isPlaying && isPaused) {
-      ttsService.resume();
-      setIsPaused(false);
-      playStartTimestampRef.current = Date.now();
+      speakFromIndex(activeSentenceIdx, chapterIndex);
     } else {
       speakFromIndex(activeSentenceIdx, chapterIndex);
     }
   };
 
   const handleSelectChapter = (idx: number) => {
-    const wasPlaying = isPlaying;
+    const wasPlaying = isPlaying && !isPaused;
     stopAudio();
     setChapterIndex(idx);
     setActiveSentenceIdx(0);
@@ -503,7 +507,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className="text-xs text-slate-600">
               <span className="font-semibold text-slate-900">Chosen device voice</span>
               <span className="block text-[11px] text-slate-500">
-                Browser speech synthesis · Sentence {activeSentenceIdx + 1} of{' '}
+                Browser speech synthesis · Phase {activeSentenceIdx + 1} of{' '}
                 {Math.max(1, sentences.length)}
               </span>
             </div>
@@ -516,6 +520,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <select
                 value={selectedVoiceURI}
                 onChange={(e) => {
+                  stopAudio();
                   setSelectedVoiceURI(e.target.value);
                   onUpdateSettings({
                     ...settings,

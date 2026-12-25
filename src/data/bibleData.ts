@@ -232,12 +232,21 @@ export function getDailyVerse(translation: BibleTranslationId): {
   };
 }
 
+export const COMPLETE_BUNDLED_CHAPTER_KEYS = new Set<string>([
+  'kjv:Psalms:23',
+  'web:Psalms:23',
+]);
+
 export function getBundledChapter(
   translation: BibleTranslationId,
   bookName: string,
-  chapter: number
+  chapter: number,
+  options?: { allowPartial?: boolean }
 ): BibleChapterData | null {
   const key = `${translation}:${bookName}:${chapter}`;
+  if (!options?.allowPartial && !COMPLETE_BUNDLED_CHAPTER_KEYS.has(key)) {
+    return null;
+  }
   const verses = BUNDLED_BIBLE_CHAPTERS[key];
   if (!verses) return null;
   const meta = BIBLE_VERSIONS[translation];

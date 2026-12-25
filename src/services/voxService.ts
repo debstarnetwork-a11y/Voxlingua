@@ -1117,13 +1117,125 @@ export const bookService = {
 };
 
 // ============================================================================
-// Web Speech API (TTS) Service
+// Web Speech API (TTS) Service — Sequential Phase Queue & Chunking
 // ============================================================================
-export function splitIntoSentences(text: string): string[] {
+const MAX_SPEECH_CHUNK_CHARS = 200;
+
+function splitLongSegmentByWords(segment: string, maxChars: number): string[] {
+  const words = segment.split(/\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxChars) {
+          chunks.push(word.slice(i, i + maxChars));
+        }
+      }
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      chunks.push(current);
+      if (word.length <= maxChars) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += maxChars) {
+          chunks.push(word.slice(i, i + maxChars));
+        }
+        current = '';
+      }
+    }
+  }
+
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+export function chunkTextForSpeech(text: string, maxChars = MAX_SPEECH_CHUNK_CHARS): string[] {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
-  const parts = cleaned.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g);
-  return (parts || [cleaned]).map((s) => s.trim()).filter(Boolean);
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  const sentenceParts = cleaned.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g) || [cleaned];
+  const phases: string[] = [];
+
+  for (const rawSentence of sentenceParts) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
+    if (sentence.length <= maxChars) {
+      phases.push(sentence);
+      continue;
+    }
+
+    // Split longer sentences/verses at clause boundaries (; : — – ,)
+    const clauses = sentence.match(/[^;:—–,]+[;:—–,]?(?:\s|$)|[^;:—–,]+$/g) || [sentence];
+    let buffer = '';
+
+    for (const rawClause of clauses) {
+      const clause = rawClause.trim();
+      if (!clause) continue;
+
+      if (clause.length > maxChars) {
+        if (buffer) {
+          phases.push(buffer);
+          buffer = '';
+        }
+        phases.push(...splitLongSegmentByWords(clause, maxChars));
+      } else if (!buffer) {
+        buffer = clause;
+      } else if (buffer.length + 1 + clause.length <= maxChars) {
+        buffer = `${buffer} ${clause}`;
+      } else {
+        phases.push(buffer);
+        buffer = clause;
+      }
+    }
+
+    if (buffer) phases.push(buffer);
+  }
+
+  return phases.length > 0 ? phases : [cleaned];
+}
+
+export function splitIntoSentences(text: string): string[] {
+  return chunkTextForSpeech(text, MAX_SPEECH_CHUNK_CHARS);
+}
+
+// Keep reference to active utterance to prevent browser GC from dropping onend
+let activeUtteranceRef: SpeechSynthesisUtterance | null = null;
+let keepAliveTimerId: number | null = null;
+
+function clearKeepAlive(): void {
+  if (keepAliveTimerId !== null && typeof window !== 'undefined') {
+    window.clearInterval(keepAliveTimerId);
+    keepAliveTimerId = null;
+  }
+}
+
+function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function startDesktopChromeKeepAlive(): void {
+  clearKeepAlive();
+  if (typeof window === 'undefined' || isMobileBrowser()) return;
+  keepAliveTimerId = window.setInterval(() => {
+    if (!('speechSynthesis' in window)) {
+      clearKeepAlive();
+      return;
+    }
+    const synth = window.speechSynthesis;
+    if (synth.speaking && !synth.paused) {
+      synth.pause();
+      synth.resume();
+    } else if (!synth.speaking && !synth.pending) {
+      clearKeepAlive();
+    }
+  }, 10000);
 }
 
 export const ttsService = {
@@ -1152,11 +1264,14 @@ export const ttsService = {
   },
 
   stop(): void {
+    clearKeepAlive();
+    activeUtteranceRef = null;
     if (!this.isSupported()) return;
     window.speechSynthesis.cancel();
   },
 
   pause(): void {
+    clearKeepAlive();
     if (!this.isSupported()) return;
     window.speechSynthesis.pause();
   },
@@ -1164,6 +1279,7 @@ export const ttsService = {
   resume(): void {
     if (!this.isSupported()) return;
     window.speechSynthesis.resume();
+    startDesktopChromeKeepAlive();
   },
 
   speakText(
@@ -1173,6 +1289,7 @@ export const ttsService = {
       lang?: string;
       rate?: number;
       pitch?: number;
+      cancelPrevious?: boolean;
       onStart?: () => void;
       onEnd?: () => void;
       onError?: (reason: string) => void;
@@ -1183,9 +1300,13 @@ export const ttsService = {
       return;
     }
 
-    window.speechSynthesis.cancel();
+    if (options.cancelPrevious !== false) {
+      clearKeepAlive();
+      window.speechSynthesis.cancel();
+    }
 
     const utterance = new SpeechSynthesisUtterance(text);
+    activeUtteranceRef = utterance;
     const voices = this.getDeviceVoices();
 
     if (options.voiceURI) {
@@ -1200,9 +1321,26 @@ export const ttsService = {
     utterance.rate = Math.min(2.0, Math.max(0.5, options.rate ?? 1.0));
     utterance.pitch = Math.min(1.5, Math.max(0.5, options.pitch ?? 1.0));
 
-    utterance.onstart = () => options.onStart?.();
-    utterance.onend = () => options.onEnd?.();
+    let settled = false;
+
+    utterance.onstart = () => {
+      startDesktopChromeKeepAlive();
+      options.onStart?.();
+    };
+    utterance.onend = () => {
+      if (settled) return;
+      settled = true;
+      if (activeUtteranceRef === utterance) {
+        activeUtteranceRef = null;
+      }
+      options.onEnd?.();
+    };
     utterance.onerror = (ev) => {
+      if (settled) return;
+      settled = true;
+      if (activeUtteranceRef === utterance) {
+        activeUtteranceRef = null;
+      }
       if (ev.error === 'interrupted' || ev.error === 'canceled') return;
       options.onError?.(`Speech synthesis error: ${ev.error || 'unknown device audio failure'}`);
     };
@@ -1557,50 +1695,71 @@ export const bibleService = {
       return { ...cache[cacheKey], source: 'cached' };
     }
 
-    const bundled = getBundledChapter(translation, bookName, chapter);
-    if (bundled) {
-      return bundled;
+    // 1. Check complete bundled chapter first (e.g., Psalms 23 works offline immediately)
+    const completeBundled = getBundledChapter(translation, bookName, chapter, {
+      allowPartial: false,
+    });
+    if (completeBundled) {
+      return completeBundled;
     }
 
+    // 2. If offline, fall back to partial bundled excerpt if available
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const partialOffline = getBundledChapter(translation, bookName, chapter, {
+        allowPartial: true,
+      });
+      if (partialOffline) {
+        return partialOffline;
+      }
       throw new Error(
         `${bookName} ${chapter} (${translation.toUpperCase()}) is not in offline cache. Connect to the internet once to download and cache it.`
       );
     }
 
+    // 3. Fetch full chapter from bible-api.com (no verse or character cap)
     const baseUrl =
       (import.meta.env.VITE_BIBLE_API_URL as string | undefined)?.trim() ||
       'https://bible-api.com';
     const query = encodeURIComponent(`${bookName} ${chapter}`);
     const url = `${baseUrl.replace(/\/+$/, '')}/${query}?translation=${translation}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Could not load ${bookName} ${chapter} (${res.status}).`);
-    }
-    const json = await res.json();
-    if (!Array.isArray(json.verses) || json.verses.length === 0) {
-      throw new Error(`No verses returned for ${bookName} ${chapter}.`);
-    }
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Could not load ${bookName} ${chapter} (${res.status}).`);
+      }
+      const json = await res.json();
+      if (!Array.isArray(json.verses) || json.verses.length === 0) {
+        throw new Error(`No verses returned for ${bookName} ${chapter}.`);
+      }
 
-    const meta = BIBLE_VERSIONS[translation];
-    const chapterData: BibleChapterData = {
-      translationId: translation,
-      translationName: meta.name,
-      publicDomainNotice: meta.publicDomainNotice,
-      book: bookName,
-      chapter,
-      verses: json.verses.map((v: { verse: number; text: string }) => ({
+      const meta = BIBLE_VERSIONS[translation];
+      const chapterData: BibleChapterData = {
+        translationId: translation,
+        translationName: meta.name,
+        publicDomainNotice: meta.publicDomainNotice,
         book: bookName,
         chapter,
-        verse: v.verse,
-        text: String(v.text || '').replace(/\s+/g, ' ').trim(),
-      })),
-      source: 'api',
-    };
+        verses: json.verses.map((v: { verse: number; text: string }) => ({
+          book: bookName,
+          chapter,
+          verse: v.verse,
+          text: String(v.text || '').replace(/\s+/g, ' ').trim(),
+        })),
+        source: 'api',
+      };
 
-    cache[cacheKey] = chapterData;
-    safeWriteJSON(STORAGE_KEYS.BIBLE_CACHE, cache);
-    return chapterData;
+      cache[cacheKey] = chapterData;
+      safeWriteJSON(STORAGE_KEYS.BIBLE_CACHE, cache);
+      return chapterData;
+    } catch (err) {
+      const partialFallback = getBundledChapter(translation, bookName, chapter, {
+        allowPartial: true,
+      });
+      if (partialFallback) {
+        return partialFallback;
+      }
+      throw err;
+    }
   },
 };
 
