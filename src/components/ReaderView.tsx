@@ -306,10 +306,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         )
       : [];
 
-    if (targetPhases.length === 0 || startIdx >= targetPhases.length) {
+    if (targetPhases.length === 0) {
       stopAudio();
       return;
     }
+
+    const safeStartIdx =
+      startIdx >= targetPhases.length ? 0 : Math.max(0, startIdx);
 
     setTtsError(null);
     const sessionId = ++playbackSessionRef.current;
@@ -340,6 +343,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           speakFromIndex(0, nextCh);
         } else {
           stopAudio();
+          setActiveSentenceIdx(0);
         }
         return;
       }
@@ -386,7 +390,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       });
     };
 
-    playNext(startIdx, true);
+    playNext(safeStartIdx, true);
   };
 
   const handlePlayPause = () => {
