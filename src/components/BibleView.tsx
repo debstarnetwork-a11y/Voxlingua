@@ -341,7 +341,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
           </p>
         </div>
 
-        <div className="inline-flex items-center rounded-lg bg-slate-100 p-1 self-start">
+        <div className="flex flex-wrap sm:inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1 self-start max-w-full">
           {(['web', 'kjv'] as BibleTranslationId[]).map((id) => (
             <button
               key={id}
@@ -351,7 +351,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
                 setTranslationId(id);
                 onUpdateSettings({ ...settings, bibleTranslation: id });
               }}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`rounded-md px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                 translationId === id
                   ? 'bg-white text-blue-800 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
