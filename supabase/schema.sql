@@ -124,8 +124,11 @@ create table if not exists public.languages (
 
 create index if not exists idx_books_user_id on public.books(user_id);
 create index if not exists idx_books_public_featured on public.books(is_public_domain, featured);
+create index if not exists idx_books_public_sort on public.books(is_public_domain, active, sort_order);
 create index if not exists idx_chapters_book_order on public.chapters(book_id, order_index);
 create index if not exists idx_bookmarks_user_book on public.bookmarks(user_id, book_id);
+create index if not exists idx_bookmarks_book_id on public.bookmarks(book_id);
+create index if not exists idx_progress_book_id on public.progress(book_id);
 create index if not exists idx_translations_user_created on public.translations(user_id, created_at desc);
 
 -- ----------------------------------------------------------------------------
@@ -151,6 +154,7 @@ $$;
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
   new.updated_at = now();
@@ -218,6 +222,9 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
+
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.prevent_self_role_escalation() from public, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 4. ROW-LEVEL SECURITY (RLS)
