@@ -1,9 +1,15 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, Loader2, LogIn, Menu, User, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BookOpen, LogIn, Menu, User, X } from 'lucide-react';
+import { AdminView } from './components/AdminView';
 import { AuthPanel } from './components/AuthPanel';
+import { BibleView } from './components/BibleView';
 import { BrandMark } from './components/BrandMark';
 import { HomeView } from './components/HomeView';
+import { LibraryView } from './components/LibraryView';
 import { OfflineBanner } from './components/OfflineBanner';
+import { ReaderView } from './components/ReaderView';
+import { SettingsView } from './components/SettingsView';
+import { TranslateView } from './components/TranslateView';
 import { isBookVisibleInLibrary } from './data/sampleBooks';
 import { supabase } from './lib/supabaseClient';
 import {
@@ -23,26 +29,6 @@ import {
   LanguageOption,
   ReadingProgress,
 } from './types';
-
-// Code-split secondary workspace routes for optimal initial load performance
-const LibraryView = lazy(() =>
-  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
-);
-const ReaderView = lazy(() =>
-  import('./components/ReaderView').then((m) => ({ default: m.ReaderView }))
-);
-const TranslateView = lazy(() =>
-  import('./components/TranslateView').then((m) => ({ default: m.TranslateView }))
-);
-const BibleView = lazy(() =>
-  import('./components/BibleView').then((m) => ({ default: m.BibleView }))
-);
-const SettingsView = lazy(() =>
-  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
-);
-const AdminView = lazy(() =>
-  import('./components/AdminView').then((m) => ({ default: m.AdminView }))
-);
 
 const NAV_ITEMS: Array<{ id: AppRoute; label: string }> = [
   { id: 'library', label: 'Library' },
@@ -410,14 +396,7 @@ export default function App() {
         )}
 
         {route !== 'home' && (
-          <Suspense
-            fallback={
-              <div className="flex items-center justify-center gap-2 py-24 text-sm text-slate-600">
-                <Loader2 className="h-5 w-5 animate-spin text-blue-700" />
-                <span>Loading workspace...</span>
-              </div>
-            }
-          >
+          <>
             {route === 'library' && (
               <LibraryView
                 books={visibleBooks}
@@ -495,7 +474,7 @@ export default function App() {
                 onGoHome={() => navigateTo('home')}
               />
             )}
-          </Suspense>
+          </>
         )}
       </main>
 

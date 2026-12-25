@@ -13,20 +13,6 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'favicon-32x32.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'brand/VoxLingua_App_Icon.png',
-          'brand/VoxLingua_Horizontal_Lockup.png',
-          'brand/VoxLingua_Dark_Monochrome.png',
-          'brand/VoxLingua_White_Monochrome.png',
-          'covers/meditations.png',
-          'covers/aesop.png',
-          'covers/art-of-war.png',
-          'bible/kjv.zip',
-          'bible/web.zip',
           'bible/kjv-red-letter.json',
         ],
         manifest: {
