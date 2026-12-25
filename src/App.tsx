@@ -268,17 +268,6 @@ export default function App() {
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => navigateTo('admin')}
-              className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
-                route === 'admin'
-                  ? 'border-purple-700 text-purple-800 font-semibold'
-                  : 'border-transparent hover:text-purple-700 hover:border-purple-300'
-              }`}
-            >
-              Admin Console
-            </button>
           </nav>
 
           {/* Zone 3: Account + Primary Action + Mobile Drawer Button */}

@@ -528,9 +528,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <button type="button" onClick={() => onNavigate('settings')} className="hover:text-orange-400 transition-colors">
                 Settings
               </button>
-              <button type="button" onClick={() => onNavigate('admin')} className="hidden md:inline-block hover:text-orange-400 transition-colors">
-                Admin Console
-              </button>
             </nav>
           </div>
 
