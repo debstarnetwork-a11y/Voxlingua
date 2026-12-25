@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -27,6 +27,8 @@ import {
   chunkTextForSpeech,
   translationService,
   ttsService,
+  type TranslationError,
+  type TranslationResult,
 } from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
 import { Waveform } from './Waveform';
@@ -48,6 +50,22 @@ interface BibleSpeechPhase {
   text: string;
 }
 
+function getNextBibleChapter(
+  currentBook: string,
+  currentChapter: number
+): { book: string; chapter: number } | null {
+  const bookIdx = BIBLE_BOOKS.findIndex((b) => b.name === currentBook);
+  if (bookIdx === -1) return null;
+  const meta = BIBLE_BOOKS[bookIdx];
+  if (currentChapter < meta.chapters) {
+    return { book: currentBook, chapter: currentChapter + 1 };
+  }
+  if (bookIdx + 1 < BIBLE_BOOKS.length) {
+    return { book: BIBLE_BOOKS[bookIdx + 1].name, chapter: 1 };
+  }
+  return null;
+}
+
 export const BibleView: React.FC<BibleViewProps> = ({
   settings,
   languages,
@@ -64,12 +82,12 @@ export const BibleView: React.FC<BibleViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Sequential phase-based audio playback state
+  // Sequential phase-based audio playback state (Auto-advance ON by default)
   const [activePhaseIndex, setActivePhaseIndex] = useState<number | null>(null);
   const [activeVerseNum, setActiveVerseNum] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [continuousPlay, setContinuousPlay] = useState(false);
+  const [continuousPlay, setContinuousPlay] = useState(true);
   const [chapterCompleted, setChapterCompleted] = useState(false);
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
 
@@ -79,14 +97,23 @@ export const BibleView: React.FC<BibleViewProps> = ({
   continuousPlayRef.current = continuousPlay;
   const verseRefs = useRef<Record<number, HTMLLIElement | null>>({});
 
-  // Inline verse/chapter translation
+  // Inline verse/chapter translation + follow-along prefetch state
   const [targetLangCode, setTargetLangCode] = useState(
     settings.defaultTargetLanguageCode || 'es'
   );
+  const [autoTranslate, setAutoTranslate] = useState(false);
+  const autoTranslateRef = useRef(autoTranslate);
+  autoTranslateRef.current = autoTranslate;
+
   const [translatedLabel, setTranslatedLabel] = useState<string | null>(null);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
+
+  const translationEpochRef = useRef(0);
+  const translationPrefetchRef = useRef<
+    Map<string, Promise<TranslationResult | TranslationError>>
+  >(new Map());
 
   const selectedBookMeta = useMemo(
     () => BIBLE_BOOKS.find((b) => b.name === bookName) || BIBLE_BOOKS[18],
@@ -96,6 +123,11 @@ export const BibleView: React.FC<BibleViewProps> = ({
   const dailyVerse = useMemo(
     () => getDailyVerse(translationId),
     [translationId]
+  );
+
+  const selectedLang = useMemo(
+    () => languages.find((l) => l.code === targetLangCode) || languages[0],
+    [languages, targetLangCode]
   );
 
   // Build ordered <=200-char phases across ALL verses (no verse or character cap)
@@ -132,22 +164,92 @@ export const BibleView: React.FC<BibleViewProps> = ({
     }
   };
 
+  const getOrPrefetchChapterTranslation = useCallback(
+    (
+      tr: BibleTranslationId,
+      bk: string,
+      ch: number,
+      lang: LanguageOption,
+      knownData?: BibleChapterData
+    ): Promise<TranslationResult | TranslationError> => {
+      const key = `${tr}:${bk}:${ch}:${lang.code}`;
+      const existing = translationPrefetchRef.current.get(key);
+      if (existing) return existing;
+
+      const promise = (async (): Promise<TranslationResult | TranslationError> => {
+        try {
+          const data = knownData ?? (await bibleService.fetchChapter(tr, bk, ch));
+          const fullText = data.verses.map((v) => `${v.verse}. ${v.text}`).join('\n');
+          const res = await translationService.translateLongText(
+            fullText,
+            lang,
+            `${bk} ${ch} (${BIBLE_VERSIONS[tr].shortName})`
+          );
+          if (!res.ok) {
+            translationPrefetchRef.current.delete(key);
+          }
+          return res;
+        } catch (err) {
+          translationPrefetchRef.current.delete(key);
+          return {
+            ok: false,
+            errorCode: 'API_ERROR',
+            message:
+              err instanceof Error
+                ? err.message
+                : `Unable to load ${bk} ${ch} for translation.`,
+          };
+        }
+      })();
+
+      translationPrefetchRef.current.set(key, promise);
+      return promise;
+    },
+    []
+  );
+
+  const runFollowAlongTranslation = useCallback(
+    async (
+      tr: BibleTranslationId,
+      bk: string,
+      ch: number,
+      lang: LanguageOption,
+      knownData?: BibleChapterData
+    ) => {
+      const epoch = ++translationEpochRef.current;
+      const versionShort = BIBLE_VERSIONS[tr].shortName;
+      setTranslating(true);
+      setTranslateError(null);
+      setTranslatedLabel(`${bk} ${ch} (${versionShort}) → ${lang.name}`);
+
+      // Kick off prefetch for the NEXT chapter in parallel if auto-advance is enabled
+      const nextRef = continuousPlayRef.current ? getNextBibleChapter(bk, ch) : null;
+      if (nextRef) {
+        void getOrPrefetchChapterTranslation(tr, nextRef.book, nextRef.chapter, lang);
+      }
+
+      const res = await getOrPrefetchChapterTranslation(tr, bk, ch, lang, knownData);
+      if (translationEpochRef.current !== epoch) return;
+
+      setTranslating(false);
+      if (res.ok) {
+        setTranslatedText(res.translatedText);
+        setTranslateError(null);
+      } else {
+        setTranslatedText(null);
+        setTranslateError(`Translation unavailable: ${res.message}`);
+      }
+    },
+    [getOrPrefetchChapterTranslation]
+  );
+
   const advanceToNextChapter = (currentBook: string, currentChapter: number): boolean => {
-    const bookIdx = BIBLE_BOOKS.findIndex((b) => b.name === currentBook);
-    if (bookIdx === -1) return false;
-    const meta = BIBLE_BOOKS[bookIdx];
-    if (currentChapter < meta.chapters) {
-      autoPlayOnLoadRef.current = true;
-      setChapterNum(currentChapter + 1);
-      return true;
-    }
-    if (bookIdx + 1 < BIBLE_BOOKS.length) {
-      autoPlayOnLoadRef.current = true;
-      setBookName(BIBLE_BOOKS[bookIdx + 1].name);
-      setChapterNum(1);
-      return true;
-    }
-    return false;
+    const nextRef = getNextBibleChapter(currentBook, currentChapter);
+    if (!nextRef) return false;
+    autoPlayOnLoadRef.current = true;
+    setBookName(nextRef.book);
+    setChapterNum(nextRef.chapter);
+    return true;
   };
 
   const playFromPhaseIndex = (
@@ -170,6 +272,19 @@ export const BibleView: React.FC<BibleViewProps> = ({
     setIsPaused(false);
     setChapterCompleted(false);
     setTtsNotice(null);
+
+    // Pre-fetch next chapter translation ahead of time while reading current chapter
+    if (autoTranslateRef.current && continuousPlayRef.current) {
+      const nextRef = getNextBibleChapter(targetData.book, targetData.chapter);
+      if (nextRef && selectedLang) {
+        void getOrPrefetchChapterTranslation(
+          targetData.translationId,
+          nextRef.book,
+          nextRef.chapter,
+          selectedLang
+        );
+      }
+    }
 
     const speakPhase = (phaseIdx: number, isFirstInSession: boolean) => {
       if (playbackRef.current !== session) return;
@@ -244,6 +359,15 @@ export const BibleView: React.FC<BibleViewProps> = ({
       const data = await bibleService.fetchChapter(tr, bk, ch);
       setChapterData(data);
 
+      if (autoTranslateRef.current && selectedLang) {
+        void runFollowAlongTranslation(tr, bk, ch, selectedLang, data);
+      } else {
+        translationEpochRef.current += 1;
+        setTranslatedText(null);
+        setTranslatedLabel(null);
+        setTranslateError(null);
+      }
+
       if (shouldAutoPlay && data.verses.length > 0) {
         const nextPhases: BibleSpeechPhase[] = [];
         data.verses.forEach((v, verseIndex) => {
@@ -289,7 +413,6 @@ export const BibleView: React.FC<BibleViewProps> = ({
 
   const handleTogglePlay = () => {
     if (isPlaying && !isPaused) {
-      // Pause at current phase without discarding position
       playbackRef.current += 1;
       ttsService.stop();
       setIsPaused(true);
@@ -301,17 +424,18 @@ export const BibleView: React.FC<BibleViewProps> = ({
   };
 
   const handleTranslateContent = async (label: string, text: string) => {
-    const lang = languages.find((l) => l.code === targetLangCode) || languages[0];
+    const epoch = ++translationEpochRef.current;
     setTranslating(true);
     setTranslateError(null);
-    setTranslatedLabel(`${label} → ${lang.name}`);
-    const res = await translationService.translateText(text, lang, label);
+    setTranslatedLabel(`${label} → ${selectedLang.name}`);
+    const res = await translationService.translateLongText(text, selectedLang, label);
+    if (translationEpochRef.current !== epoch) return;
     setTranslating(false);
     if (res.ok) {
       setTranslatedText(res.translatedText);
     } else {
       setTranslatedText(null);
-      setTranslateError(res.message);
+      setTranslateError(`Translation unavailable: ${res.message}`);
     }
   };
 
@@ -508,7 +632,22 @@ export const BibleView: React.FC<BibleViewProps> = ({
               <LanguageSelector
                 languages={languages}
                 value={targetLangCode}
-                onChange={setTargetLangCode}
+                onChange={(nextCode) => {
+                  setTargetLangCode(nextCode);
+                  if (autoTranslate && chapterData) {
+                    const nextLang =
+                      languages.find((l) => l.code === nextCode) || selectedLang;
+                    if (nextLang) {
+                      void runFollowAlongTranslation(
+                        translationId,
+                        chapterData.book,
+                        chapterData.chapter,
+                        nextLang,
+                        chapterData
+                      );
+                    }
+                  }
+                }}
                 id="bible-translate-lang"
                 className="w-40 sm:w-44"
               />
@@ -517,18 +656,39 @@ export const BibleView: React.FC<BibleViewProps> = ({
                 disabled={!chapterData || translating}
                 onClick={() => {
                   if (!chapterData) return;
-                  const fullText = chapterData.verses
-                    .map((v) => `${v.verse}. ${v.text}`)
-                    .join('\n');
-                  void handleTranslateContent(
-                    `${chapterData.book} ${chapterData.chapter} (${versionMeta.shortName})`,
-                    fullText.slice(0, 3500)
+                  void runFollowAlongTranslation(
+                    translationId,
+                    chapterData.book,
+                    chapterData.chapter,
+                    selectedLang,
+                    chapterData
                   );
                 }}
                 className="rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-40 whitespace-nowrap"
               >
                 {translating ? 'Translating...' : 'Translate Chapter'}
               </button>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoTranslate}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setAutoTranslate(enabled);
+                    if (enabled && chapterData) {
+                      void runFollowAlongTranslation(
+                        translationId,
+                        chapterData.book,
+                        chapterData.chapter,
+                        selectedLang,
+                        chapterData
+                      );
+                    }
+                  }}
+                  className="h-3.5 w-3.5 accent-purple-700"
+                />
+                <span className="whitespace-nowrap">Follow-along</span>
+              </label>
             </div>
           </div>
         </div>
@@ -541,7 +701,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
           >
             <div className="flex flex-wrap items-center gap-2 text-slate-700">
               <span className="font-mono-tabular font-semibold text-blue-800">
-                Verse {currentVersePos} of {totalVerses}
+                {chapterData.book} {chapterData.chapter} · Verse {currentVersePos} of {totalVerses}
               </span>
               <span aria-hidden="true" className="text-slate-300">·</span>
               <span className="font-mono-tabular text-slate-500">
@@ -585,13 +745,25 @@ export const BibleView: React.FC<BibleViewProps> = ({
           ) : translateError ? (
             <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-900">
               <span>{translateError}</span>
-              <button
-                type="button"
-                onClick={onGoToSettings}
-                className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
-              >
-                Add Gemini Key in Settings
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onGoToSettings}
+                  className="rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+                >
+                  Settings / API Key
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoTranslate(false);
+                    setTranslateError(null);
+                  }}
+                  className="text-xs text-slate-600 hover:text-slate-900"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-2">
@@ -603,11 +775,10 @@ export const BibleView: React.FC<BibleViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const langObj = languages.find((l) => l.code === targetLangCode);
                       if (translatedText) {
                         stopAudio();
                         ttsService.speakText(translatedText, {
-                          lang: langObj?.bcp47,
+                          lang: selectedLang?.bcp47,
                           rate: settings.speechRate,
                         });
                       }
@@ -619,6 +790,7 @@ export const BibleView: React.FC<BibleViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setAutoTranslate(false);
                       setTranslatedText(null);
                       setTranslatedLabel(null);
                     }}

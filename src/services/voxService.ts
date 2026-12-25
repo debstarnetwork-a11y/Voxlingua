@@ -1604,6 +1604,51 @@ export const translationService = {
     );
   },
 
+  async translateLongText(
+    sourceText: string,
+    targetLang: LanguageOption,
+    sourceContext?: string
+  ): Promise<TranslationResult | TranslationError> {
+    const trimmed = sourceText.trim();
+    if (trimmed.length <= 4500) {
+      return this.translateText(trimmed, targetLang, sourceContext);
+    }
+
+    const lines = trimmed.split(/\n+/);
+    const chunks: string[] = [];
+    let buf = '';
+    for (const line of lines) {
+      if (buf.length + line.length + 1 > 4000 && buf.length > 0) {
+        chunks.push(buf);
+        buf = line;
+      } else {
+        buf = buf ? `${buf}\n${line}` : line;
+      }
+    }
+    if (buf) chunks.push(buf);
+
+    const translatedParts: string[] = [];
+    let usedProvider: 'gemini' | 'groq' | 'openrouter' = 'gemini';
+
+    for (const chunk of chunks) {
+      const res = await this.translateText(chunk, targetLang, sourceContext);
+      if (!res.ok) {
+        return res;
+      }
+      translatedParts.push(res.translatedText);
+      usedProvider = res.provider;
+    }
+
+    const combined = translatedParts.join('\n\n');
+    const record = this.saveRecord(trimmed, combined, targetLang, usedProvider, sourceContext);
+    return {
+      ok: true,
+      translatedText: combined,
+      provider: usedProvider,
+      record,
+    };
+  },
+
   saveRecord(
     sourceText: string,
     translatedText: string,

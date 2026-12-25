@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bookmark as BookmarkIcon,
@@ -29,6 +29,8 @@ import {
   splitIntoSentences,
   translationService,
   ttsService,
+  type TranslationError,
+  type TranslationResult,
 } from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
 import { Waveform } from './Waveform';
@@ -86,27 +88,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setChapterIndex(safeCh);
     setActiveSentenceIdx(p?.sentenceIndex ?? 0);
     stopAudio();
+    translationEpochRef.current += 1;
+    setInlineTranslation(null);
+    setInlineError(null);
   }, [book?.id]);
 
   // Sidebar drawer state on mobile
   const [showSidebar, setShowSidebar] = useState(false);
 
-  // TTS state
+  // TTS state (Auto-advance ON by default)
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoiceURI, setSelectedVoiceURI] = useState<string>(
     settings.defaultVoiceURI
   );
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [autoAdvance, setAutoAdvance] = useState(true);
   const [ttsError, setTtsError] = useState<string | null>(null);
   const [sleepMinutes, setSleepMinutes] = useState<number>(0); // 0 = off, -1 = end of chapter
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
 
-  // Highlight / inline translation state
+  // Highlight / inline translation + follow-along prefetch state
   const [selectedText, setSelectedText] = useState('');
   const [inlineLangCode, setInlineLangCode] = useState(
     settings.defaultTargetLanguageCode || 'es'
   );
+  const [autoTranslate, setAutoTranslate] = useState(false);
   const [inlineTranslation, setInlineTranslation] = useState<string | null>(null);
   const [inlineTranslating, setInlineTranslating] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -114,6 +121,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const playbackSessionRef = useRef(0);
   const playStartTimestampRef = useRef<number | null>(null);
   const sentencesRef = useRef<string[]>([]);
+  const sleepMinutesRef = useRef(sleepMinutes);
+  sleepMinutesRef.current = sleepMinutes;
+  const autoAdvanceRef = useRef(autoAdvance);
+  autoAdvanceRef.current = autoAdvance;
+  const autoTranslateRef = useRef(autoTranslate);
+  autoTranslateRef.current = autoTranslate;
+  const translationEpochRef = useRef(0);
+  const translationPrefetchRef = useRef<
+    Map<string, Promise<TranslationResult | TranslationError>>
+  >(new Map());
 
   // Load real device voices
   const refreshVoices = () => {
@@ -173,9 +190,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
   }, [book?.id, chapterIndex, activeSentenceIdx, sentences.length]);
 
-  // Sleep timer countdown
+  // Sleep timer countdown (pauses while user is paused)
   useEffect(() => {
-    if (!isPlaying || sleepRemainingSec === null) return;
+    if (!isPlaying || isPaused || sleepRemainingSec === null) return;
     if (sleepRemainingSec <= 0) {
       stopAudio();
       setSleepMinutes(0);
@@ -186,7 +203,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setSleepRemainingSec((prev) => (prev !== null ? prev - 1 : null));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isPlaying, sleepRemainingSec]);
+  }, [isPlaying, isPaused, sleepRemainingSec]);
 
   const recordElapsedAudio = () => {
     if (playStartTimestampRef.current) {
@@ -205,6 +222,61 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setIsPaused(false);
     recordElapsedAudio();
   };
+
+  const getOrPrefetchChapterTranslation = useCallback(
+    (chIdx: number, lang: LanguageOption): Promise<TranslationResult | TranslationError> => {
+      if (!book || !book.chapters[chIdx]) {
+        return Promise.resolve({
+          ok: false,
+          errorCode: 'EMPTY_INPUT',
+          message: 'No chapter text available.',
+        });
+      }
+      const ch = book.chapters[chIdx];
+      const key = `${book.id}:${chIdx}:${lang.code}`;
+      const existing = translationPrefetchRef.current.get(key);
+      if (existing) return existing;
+
+      const promise = translationService
+        .translateLongText(ch.content, lang, `${book.title} — ${ch.title}`)
+        .then((res) => {
+          if (!res.ok) translationPrefetchRef.current.delete(key);
+          return res;
+        });
+
+      translationPrefetchRef.current.set(key, promise);
+      return promise;
+    },
+    [book]
+  );
+
+  const runFollowAlongChapterTranslation = useCallback(
+    async (chIdx: number, langCode: string) => {
+      if (!book || !book.chapters[chIdx]) return;
+      const targetLang = languages.find((l) => l.code === langCode) || languages[0];
+      if (!targetLang) return;
+      const epoch = ++translationEpochRef.current;
+      setInlineTranslating(true);
+      setInlineError(null);
+
+      // Prefetch the next chapter in the background if auto-advance is on
+      if (autoAdvanceRef.current && chIdx + 1 < book.chapters.length) {
+        void getOrPrefetchChapterTranslation(chIdx + 1, targetLang);
+      }
+
+      const res = await getOrPrefetchChapterTranslation(chIdx, targetLang);
+      if (translationEpochRef.current !== epoch) return;
+      setInlineTranslating(false);
+      if (res.ok) {
+        setInlineTranslation(res.translatedText);
+        setInlineError(null);
+      } else {
+        setInlineTranslation(null);
+        setInlineError(`Translation unavailable: ${res.message}`);
+      }
+    },
+    [book, languages, getOrPrefetchChapterTranslation]
+  );
 
   const speakFromIndex = (startIdx: number, targetChIdx = chapterIndex) => {
     if (!ttsService.isSupported()) {
@@ -229,16 +301,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       playStartTimestampRef.current = Date.now();
     }
 
+    // Trigger or prefetch chapter translation without blocking TTS playback
+    if (autoTranslateRef.current) {
+      void runFollowAlongChapterTranslation(targetChIdx, inlineLangCode);
+    }
+
     const playNext = (idx: number, isFirstInSession: boolean) => {
       if (playbackSessionRef.current !== sessionId) return;
       if (idx >= targetSentences.length) {
-        // End of chapter reached
-        if (sleepMinutes === -1) {
+        // Sleep timer ("End of chapter") overrides auto-advance
+        if (sleepMinutesRef.current === -1) {
           stopAudio();
           setSleepMinutes(0);
           return;
         }
-        if (book && targetChIdx + 1 < book.chapters.length) {
+        if (autoAdvanceRef.current && book && targetChIdx + 1 < book.chapters.length) {
           const nextCh = targetChIdx + 1;
           setChapterIndex(nextCh);
           setActiveSentenceIdx(0);
@@ -295,6 +372,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setChapterIndex(idx);
     setActiveSentenceIdx(0);
     setShowSidebar(false);
+    if (autoTranslateRef.current) {
+      void runFollowAlongChapterTranslation(idx, inlineLangCode);
+    } else {
+      translationEpochRef.current += 1;
+      setInlineTranslation(null);
+      setInlineError(null);
+    }
     if (wasPlaying) {
       setTimeout(() => speakFromIndex(0, idx), 60);
     }
@@ -312,18 +396,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const runInlineTranslation = async (textToTranslate: string) => {
     const targetLang =
       languages.find((l) => l.code === inlineLangCode) || languages[0];
+    const epoch = ++translationEpochRef.current;
     setInlineTranslating(true);
     setInlineError(null);
-    const res = await translationService.translateText(
+    const res = await translationService.translateLongText(
       textToTranslate,
       targetLang,
       book ? `${book.title} — ${currentChapter?.title}` : undefined
     );
+    if (translationEpochRef.current !== epoch) return;
     setInlineTranslating(false);
     if (res.ok) {
       setInlineTranslation(res.translatedText);
     } else {
-      setInlineError(res.message);
+      setInlineError(`Translation unavailable: ${res.message}`);
     }
   };
 
@@ -597,6 +683,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </select>
             </label>
 
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoAdvance}
+                onChange={(e) => setAutoAdvance(e.target.checked)}
+                className="h-3.5 w-3.5 accent-blue-700"
+              />
+              <span className="whitespace-nowrap">Auto-next chapter</span>
+            </label>
+
             {/* Sleep Timer */}
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
               <Clock className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
@@ -743,16 +839,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <LanguageSelector
                 languages={languages}
                 value={inlineLangCode}
-                onChange={setInlineLangCode}
+                onChange={(nextCode) => {
+                  setInlineLangCode(nextCode);
+                  if (autoTranslate) {
+                    void runFollowAlongChapterTranslation(chapterIndex, nextCode);
+                  }
+                }}
                 id="reader-inline-lang"
                 className="w-44"
               />
               <button
                 type="button"
                 onClick={() =>
-                  void runInlineTranslation(
-                    selectedText || currentChapter?.content.slice(0, 3000) || ''
-                  )
+                  selectedText
+                    ? void runInlineTranslation(selectedText)
+                    : void runFollowAlongChapterTranslation(chapterIndex, inlineLangCode)
                 }
                 disabled={inlineTranslating}
                 className="rounded-lg bg-purple-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-50 whitespace-nowrap"
@@ -763,6 +864,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   ? 'Translate Selection'
                   : 'Translate Chapter'}
               </button>
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoTranslate}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setAutoTranslate(enabled);
+                    if (enabled) {
+                      void runFollowAlongChapterTranslation(chapterIndex, inlineLangCode);
+                    }
+                  }}
+                  className="h-3.5 w-3.5 accent-purple-700"
+                />
+                <span className="whitespace-nowrap">Follow-along</span>
+              </label>
               {selectedText && (
                 <button
                   type="button"
@@ -776,9 +892,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
 
           {/* Inline Translation Result Drawer */}
-          {(inlineTranslation || inlineError) && (
+          {(inlineTranslation || inlineError || inlineTranslating) && (
             <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-4">
-              {inlineError ? (
+              {inlineTranslating ? (
+                <div className="flex items-center gap-2 text-xs text-purple-900">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>
+                    Translating {currentChapter?.title} into{' '}
+                    {languages.find((l) => l.code === inlineLangCode)?.name}...
+                  </span>
+                </div>
+              ) : inlineError ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-900">
                   <span>{inlineError}</span>
                   <div className="flex items-center gap-2">
@@ -791,7 +915,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setInlineError(null)}
+                      onClick={() => {
+                        setAutoTranslate(false);
+                        setInlineError(null);
+                      }}
                       className="text-slate-600 hover:text-slate-900"
                     >
                       Dismiss
@@ -822,7 +949,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setInlineTranslation(null)}
+                        onClick={() => {
+                          setAutoTranslate(false);
+                          setInlineTranslation(null);
+                        }}
                         className="text-xs text-slate-600 hover:text-slate-900"
                       >
                         Close
