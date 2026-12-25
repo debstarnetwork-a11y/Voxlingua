@@ -40,6 +40,7 @@ export interface Book {
   isPublicDomain?: boolean;
   active?: boolean;
   sortOrder?: number;
+  chapterCount?: number;
   chapters: Chapter[];
   createdAt: string;
   fileSizeBytes?: number;

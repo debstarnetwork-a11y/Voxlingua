@@ -92,6 +92,20 @@ export default defineConfig(() => {
                 },
               },
             },
+            {
+              urlPattern: /^https:\/\/[^/]+\.supabase\.co\/storage\/v1\/object\/public\/default-books\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'default-books-storage-cache',
+                expiration: {
+                  maxEntries: 100,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {

@@ -53,6 +53,7 @@ create table if not exists public.books (
   is_public_domain boolean not null default false,
   active boolean not null default true,
   sort_order integer not null default 0,
+  chapter_count integer,
   file_size_bytes bigint,
   storage_path text,
   created_at timestamptz not null default now()
@@ -63,6 +64,7 @@ alter table public.books add column if not exists credit_line text;
 alter table public.books add column if not exists epub_url text;
 alter table public.books add column if not exists active boolean not null default true;
 alter table public.books add column if not exists sort_order integer not null default 0;
+alter table public.books add column if not exists chapter_count integer;
 
 create table if not exists public.chapters (
   id uuid primary key default gen_random_uuid(),
@@ -254,7 +256,7 @@ drop policy if exists "Read own or public-domain books" on public.books;
 create policy "Read own or public-domain books"
   on public.books for select
   to anon, authenticated
-  using (is_public_domain = true or (select auth.uid()) = user_id or public.is_admin());
+  using ((is_public_domain = true and active = true) or (select auth.uid()) = user_id or public.is_admin());
 
 drop policy if exists "Insert own books or admin inserts any" on public.books;
 create policy "Insert own books or admin inserts any"
@@ -287,7 +289,7 @@ create policy "Read chapters of accessible books"
     exists (
       select 1 from public.books b
       where b.id = book_id
-        and (b.is_public_domain = true or b.user_id = (select auth.uid()) or public.is_admin())
+        and ((b.is_public_domain = true and b.active = true) or b.user_id = (select auth.uid()) or public.is_admin())
     )
   );
 
@@ -402,13 +404,61 @@ create policy "Users delete own ebook files"
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
+-- Shared public-domain default books bucket (stored once, read by all, admin write only)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'default-books',
+  'default-books',
+  true,
+  52428800,
+  array['application/epub+zip', 'image/png', 'image/jpeg', 'image/webp']
+)
+on conflict (id) do nothing;
+
+drop policy if exists "Anyone can read shared default book files" on storage.objects;
+create policy "Anyone can read shared default book files"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = 'default-books');
+
+drop policy if exists "Admins upload shared default book files" on storage.objects;
+create policy "Admins upload shared default book files"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'default-books'
+    and public.is_admin()
+  );
+
+drop policy if exists "Admins update shared default book files" on storage.objects;
+create policy "Admins update shared default book files"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'default-books'
+    and public.is_admin()
+  )
+  with check (
+    bucket_id = 'default-books'
+    and public.is_admin()
+  );
+
+drop policy if exists "Admins delete shared default book files" on storage.objects;
+create policy "Admins delete shared default book files"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'default-books'
+    and public.is_admin()
+  );
+
 -- ----------------------------------------------------------------------------
 -- 6. IDEMPOTENT PUBLIC-DOMAIN CATALOGUE SEED DATA (Metadata Only; EPUBs Bundled)
 -- ----------------------------------------------------------------------------
 
 insert into public.books (
   slug, title, author, translator, credit_line, epub_url, format, language, description,
-  cover_variant, cover_image_url, featured, is_public_domain, active, sort_order
+  cover_variant, cover_image_url, featured, is_public_domain, active, sort_order, chapter_count
 )
 values
   (
@@ -426,7 +476,8 @@ values
     true,
     true,
     true,
-    1
+    1,
+    12
   ),
   (
     $seed$pd-aesop$seed$,
@@ -443,7 +494,8 @@ values
     true,
     true,
     true,
-    2
+    2,
+    313
   ),
   (
     $seed$pd-art-of-war$seed$,
@@ -460,7 +512,8 @@ values
     true,
     true,
     true,
-    3
+    3,
+    13
   )
 on conflict (slug) do update set
   title = excluded.title,
@@ -471,6 +524,7 @@ on conflict (slug) do update set
   format = excluded.format,
   cover_image_url = excluded.cover_image_url,
   description = excluded.description,
+  chapter_count = excluded.chapter_count,
   is_public_domain = true;
 
 -- Ensure no old 2-3 chapter stubs remain in public.chapters for default EPUB books
@@ -487,5 +541,5 @@ where book_id in (
 --
 -- Verification queries (run in Supabase SQL Editor after executing this file):
 --   select tablename, rowsecurity from pg_tables where schemaname = 'public' order by tablename;
---   select id, name, public, file_size_limit from storage.buckets where id = 'ebooks';
---   select slug, title from public.books where is_public_domain = true order by slug;
+--   select id, name, public, file_size_limit from storage.buckets where id in ('ebooks', 'default-books');
+--   select slug, title, chapter_count, active, sort_order from public.books where is_public_domain = true order by sort_order;

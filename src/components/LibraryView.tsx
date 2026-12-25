@@ -8,7 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { formatBookChapterCount } from '../data/sampleBooks';
+import { formatBookChapterCount, isBookVisibleInLibrary } from '../data/sampleBooks';
 import { Book, ReadingProgress } from '../types';
 import { BookCover } from './BookCover';
 
@@ -73,6 +73,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const filteredBooks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = books.filter((b) => {
+      if (!isBookVisibleInLibrary(b)) return false;
       const matchesSearch =
         !q ||
         b.title.toLowerCase().includes(q) ||
@@ -95,6 +96,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const pa = progressMap[a.id]?.overallPercent ?? 0;
         const pb = progressMap[b.id]?.overallPercent ?? 0;
         return pb - pa;
+      }
+      // Default view: user uploads first (newest first), then active public-domain books by sortOrder
+      if (!a.isPublicDomain && b.isPublicDomain) return -1;
+      if (a.isPublicDomain && !b.isPublicDomain) return 1;
+      if (a.isPublicDomain && b.isPublicDomain) {
+        return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
       }
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
@@ -358,7 +365,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       {pct > 0 ? 'Resume Reading & Audio' : 'Open Reader'}
                     </button>
 
-                    {confirmDeleteId === book.id ? (
+                    {book.isPublicDomain ? null : confirmDeleteId === book.id ? (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"

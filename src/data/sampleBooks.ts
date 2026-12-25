@@ -19,6 +19,7 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     isPublicDomain: true,
     active: true,
     sortOrder: 1,
+    chapterCount: 12,
     createdAt: '2026-01-10T09:00:00Z',
     chapters: [],
   },
@@ -40,6 +41,7 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     isPublicDomain: true,
     active: true,
     sortOrder: 2,
+    chapterCount: 313,
     createdAt: '2026-01-12T10:30:00Z',
     chapters: [],
   },
@@ -61,17 +63,25 @@ export const DEFAULT_PUBLIC_DOMAIN_BOOKS: Book[] = [
     isPublicDomain: true,
     active: true,
     sortOrder: 3,
+    chapterCount: 13,
     createdAt: '2026-01-14T14:00:00Z',
     chapters: [],
   },
 ];
 
+export function isBookVisibleInLibrary(book: Book): boolean {
+  return !book.isPublicDomain || book.active !== false;
+}
+
 export function formatBookChapterCount(book: Book): string {
-  const count = book.chapters.length;
+  const count = book.chapters.length > 0 ? book.chapters.length : (book.chapterCount ?? 0);
   if (count === 0) {
     return book.epubUrl ? 'Loading chapters...' : '0 chapters';
   }
-  const allBooks = book.chapters.every((c) => /^Book\s+[IVXLCDM]+/i.test(c.title));
+  const allBooks =
+    book.chapters.length > 0
+      ? book.chapters.every((c) => /^Book\s+[IVXLCDM]+/i.test(c.title))
+      : book.slug === 'pd-meditations';
   if (allBooks) {
     return `${count} ${count === 1 ? 'Book' : 'Books'}`;
   }

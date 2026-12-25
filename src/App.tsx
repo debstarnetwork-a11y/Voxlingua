@@ -1,9 +1,10 @@
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, Loader2, LogIn, Menu, User, X } from 'lucide-react';
 import { AuthPanel } from './components/AuthPanel';
 import { BrandMark } from './components/BrandMark';
 import { HomeView } from './components/HomeView';
 import { OfflineBanner } from './components/OfflineBanner';
+import { isBookVisibleInLibrary } from './data/sampleBooks';
 import { supabase } from './lib/supabaseClient';
 import {
   authService,
@@ -167,6 +168,11 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const visibleBooks = useMemo(
+    () => books.filter(isBookVisibleInLibrary),
+    [books]
+  );
 
   const navigateTo = (next: AppRoute) => {
     setRoute(next);
@@ -395,7 +401,7 @@ export default function App() {
       <main className="flex-1">
         {route === 'home' && (
           <HomeView
-            books={books}
+            books={visibleBooks}
             progressMap={progressMap}
             onNavigate={navigateTo}
             onOpenBook={handleOpenBook}
@@ -414,7 +420,7 @@ export default function App() {
           >
             {route === 'library' && (
               <LibraryView
-                books={books}
+                books={visibleBooks}
                 progressMap={progressMap}
                 isCloudSynced={isCloudSyncActive()}
                 onUploadFile={handleUploadFile}
@@ -426,7 +432,7 @@ export default function App() {
 
             {route === 'reader' && (
               <ReaderView
-                books={books}
+                books={visibleBooks}
                 activeBookId={activeBookId}
                 progressMap={progressMap}
                 bookmarks={bookmarks}
@@ -445,7 +451,7 @@ export default function App() {
             {route === 'translate' && (
               <TranslateView
                 initialText={translatePrefill}
-                books={books}
+                books={visibleBooks}
                 languages={languages}
                 settings={settings}
                 onGoToSettings={() => navigateTo('settings')}
@@ -482,6 +488,7 @@ export default function App() {
                 onSignOut={handleSignOut}
                 onToggleFeatured={handleToggleFeatured}
                 onDeleteBook={handleDeleteBook}
+                onBooksUpdated={refreshAllData}
                 onLanguagesChanged={() =>
                   setLanguages(translationService.getLanguages(false))
                 }

@@ -73,7 +73,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const featuredBooks = books
     .filter((b) => b.active !== false && (b.featured || b.isPublicDomain))
-    .slice(0, 3);
+    .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
 
   return (
     <div className="animate-page-enter bg-white text-slate-900">

@@ -32,6 +32,7 @@ import {
 
 const STORAGE_KEYS = {
   BOOKS: 'voxlingua_books_v1',
+  DEFAULT_CATALOGUE: 'voxlingua_default_catalogue_v1',
   PROGRESS: 'voxlingua_progress_v1',
   BOOKMARKS: 'voxlingua_bookmarks_v1',
   TRANSLATIONS: 'voxlingua_translations_v1',
@@ -116,6 +117,75 @@ function isUuid(value: string): boolean {
 const parsedEpubChaptersCache = new Map<string, Chapter[]>();
 const uploadedBooksCache = new Map<string, Book>();
 
+function getStoredDefaultCatalogue(): Book[] {
+  const cached = safeReadJSON<Book[] | null>(STORAGE_KEYS.DEFAULT_CATALOGUE, null);
+  const base =
+    Array.isArray(cached) && cached.length > 0 ? cached : DEFAULT_PUBLIC_DOMAIN_BOOKS;
+  return [...base]
+    .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+    .map((b) => ({
+      ...b,
+      chapters: b.epubUrl ? parsedEpubChaptersCache.get(b.epubUrl) || b.chapters || [] : b.chapters || [],
+    }));
+}
+
+function saveStoredDefaultCatalogue(catalogue: Book[]): void {
+  const storable = [...catalogue]
+    .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
+    .map((b) => ({ ...b, chapters: [] }));
+  safeWriteJSON(STORAGE_KEYS.DEFAULT_CATALOGUE, storable);
+}
+
+function mapSupabaseBookRow(
+  row: Record<string, unknown>,
+  chaptersByBook?: Map<string, Chapter[]>
+): Book {
+  const id = String(row.id);
+  const slug = row.slug ? String(row.slug) : null;
+  const defaultMeta = slug
+    ? DEFAULT_PUBLIC_DOMAIN_BOOKS.find((s) => s.slug === slug || s.id === slug)
+    : undefined;
+  const epubUrl = row.epub_url ? String(row.epub_url) : defaultMeta?.epubUrl;
+  const isPublicDomain = Boolean(row.is_public_domain);
+  const chapters =
+    isPublicDomain && epubUrl
+      ? parsedEpubChaptersCache.get(epubUrl) || []
+      : chaptersByBook?.get(id) || [];
+
+  return {
+    id,
+    userId: row.user_id ? String(row.user_id) : null,
+    slug,
+    title: String(row.title),
+    author: String(row.author),
+    translator: row.translator ? String(row.translator) : defaultMeta?.translator,
+    creditLine: row.credit_line ? String(row.credit_line) : defaultMeta?.creditLine,
+    epubUrl,
+    format: (row.format as Book['format']) || (epubUrl ? 'epub' : 'builtin'),
+    language: String(row.language || 'English'),
+    description: String(row.description || defaultMeta?.description || ''),
+    coverVariant:
+      (row.cover_variant as Book['coverVariant']) ||
+      defaultMeta?.coverVariant ||
+      'blue',
+    coverImageUrl: row.cover_image_url
+      ? String(row.cover_image_url)
+      : defaultMeta?.coverImageUrl,
+    featured: Boolean(row.featured),
+    isPublicDomain,
+    active: row.active !== undefined ? Boolean(row.active) : true,
+    sortOrder: Number(row.sort_order ?? defaultMeta?.sortOrder ?? 0),
+    chapterCount:
+      row.chapter_count !== null && row.chapter_count !== undefined
+        ? Number(row.chapter_count)
+        : defaultMeta?.chapterCount,
+    chapters,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    fileSizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
+    storagePath: row.storage_path ? String(row.storage_path) : null,
+  };
+}
+
 function mergeDefaultBooksMetadata(stored: Book[] | null): Book[] {
   const userMap = new Map<string, Book>();
   for (const b of stored || []) {
@@ -133,16 +203,17 @@ function mergeDefaultBooksMetadata(stored: Book[] | null): Book[] {
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
-  const defaults = DEFAULT_PUBLIC_DOMAIN_BOOKS.map((def) => {
+  const catalogue = getStoredDefaultCatalogue();
+  const defaults = catalogue.map((def) => {
     const existingMeta = (stored || []).find(
-      (b) => b.id === def.id || b.slug === def.slug
+      (b) => b.id === def.id || (def.slug && b.slug === def.slug)
     );
     const cachedChapters = def.epubUrl
       ? parsedEpubChaptersCache.get(def.epubUrl) || []
       : [];
     return {
       ...def,
-      featured: existingMeta ? existingMeta.featured : def.featured,
+      featured: existingMeta && !isSupabaseConfigured ? existingMeta.featured : def.featured,
       chapters: cachedChapters,
     };
   });
@@ -644,61 +715,19 @@ export async function syncCloudDataForUser(
   }
 
   if (!booksRes.error && Array.isArray(booksRes.data) && booksRes.data.length > 0) {
-    cloudState.books = (booksRes.data as Array<Record<string, unknown>>)
-      .map((row) => {
-        const id = String(row.id);
-        const slug = row.slug ? String(row.slug) : null;
-        const defaultMeta = slug
-          ? DEFAULT_PUBLIC_DOMAIN_BOOKS.find((s) => s.slug === slug || s.id === slug)
-          : undefined;
-        const epubUrl = row.epub_url
-          ? String(row.epub_url)
-          : defaultMeta?.epubUrl;
-        const isPublicDomain = Boolean(row.is_public_domain);
-        const chapters =
-          isPublicDomain && epubUrl
-            ? parsedEpubChaptersCache.get(epubUrl) || []
-            : chaptersByBook.get(id) || [];
-
-        return {
-          id,
-          userId: row.user_id ? String(row.user_id) : null,
-          slug,
-          title: String(row.title),
-          author: String(row.author),
-          translator: row.translator
-            ? String(row.translator)
-            : defaultMeta?.translator,
-          creditLine: row.credit_line
-            ? String(row.credit_line)
-            : defaultMeta?.creditLine,
-          epubUrl,
-          format: (row.format as Book['format']) || (epubUrl ? 'epub' : 'builtin'),
-          language: String(row.language || 'English'),
-          description: String(row.description || defaultMeta?.description || ''),
-          coverVariant:
-            (row.cover_variant as Book['coverVariant']) ||
-            defaultMeta?.coverVariant ||
-            'blue',
-          coverImageUrl: row.cover_image_url
-            ? String(row.cover_image_url)
-            : defaultMeta?.coverImageUrl,
-          featured: Boolean(row.featured),
-          isPublicDomain,
-          active: row.active !== undefined ? Boolean(row.active) : true,
-          sortOrder: Number(row.sort_order ?? defaultMeta?.sortOrder ?? 0),
-          chapters,
-          createdAt: String(row.created_at || new Date().toISOString()),
-          fileSizeBytes: row.file_size_bytes ? Number(row.file_size_bytes) : undefined,
-          storagePath: row.storage_path ? String(row.storage_path) : null,
-        };
-      })
-      .filter((b) => !b.isPublicDomain || b.active !== false);
+    const mapped = (booksRes.data as Array<Record<string, unknown>>).map((row) =>
+      mapSupabaseBookRow(row, chaptersByBook)
+    );
+    const publicCatalogue = mapped
+      .filter((b) => b.isPublicDomain)
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+    if (publicCatalogue.length > 0) {
+      saveStoredDefaultCatalogue(publicCatalogue);
+    }
+    const userUploads = mapped.filter((b) => !b.isPublicDomain);
+    cloudState.books = [...userUploads, ...publicCatalogue];
   } else {
-    cloudState.books = DEFAULT_PUBLIC_DOMAIN_BOOKS.map((b) => ({
-      ...b,
-      chapters: b.epubUrl ? parsedEpubChaptersCache.get(b.epubUrl) || [] : [],
-    }));
+    cloudState.books = getStoredDefaultCatalogue();
   }
 
   if (!bookmarksRes.error && Array.isArray(bookmarksRes.data)) {
@@ -1042,11 +1071,47 @@ export const bookService = {
       });
     }
 
+    // 2. Refresh data-driven default catalogue from Supabase when online (works for guests too!)
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (isOnline && isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('books')
+          .select('*')
+          .eq('is_public_domain', true)
+          .order('sort_order', { ascending: true });
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const remoteCatalogue = (data as Array<Record<string, unknown>>).map((row) =>
+            mapSupabaseBookRow(row)
+          );
+          saveStoredDefaultCatalogue(remoteCatalogue);
+          if (isCloudSyncActive()) {
+            const nonDefaults = cloudState.books.filter((b) => !b.isPublicDomain);
+            cloudState.books = [...nonDefaults, ...remoteCatalogue];
+          }
+        }
+      } catch (err) {
+        console.warn('[VoxLingua] Could not refresh remote default catalogue:', err);
+      }
+    }
+
     const adapter = getAdapter();
     const current = adapter.getBooks();
-    const needsParse = current.filter(
+    const activeDefaults = current.filter(
+      (b) => b.isPublicDomain && b.active !== false
+    );
+    const needsParse = activeDefaults.filter(
       (b) => b.epubUrl && b.chapters.length === 0
     );
+
+    if (isOnline) {
+      // Prefetch remote cover images so SW runtime caching persists them for offline reloads
+      for (const b of activeDefaults) {
+        if (b.coverImageUrl && b.coverImageUrl.startsWith('http')) {
+          void fetch(b.coverImageUrl).catch(() => {});
+        }
+      }
+    }
 
     if (needsParse.length > 0) {
       await Promise.all(
@@ -2319,7 +2384,9 @@ export const adminService = {
 
   getUsageMetrics(): UsageMetrics {
     const adapter = getAdapter();
-    const books = adapter.getBooks();
+    const books = adapter
+      .getBooks()
+      .filter((b) => !b.isPublicDomain || b.active !== false);
     const totalChapters = books.reduce((sum, b) => sum + b.chapters.length, 0);
     const langs = translationService.getLanguages(false);
     return {
@@ -2330,5 +2397,340 @@ export const adminService = {
       estimatedListeningMinutes: adapter.getListenMinutes(),
       activeLanguagesCount: langs.length,
     };
+  },
+
+  async parseDefaultEpubPreview(file: File): Promise<{
+    title: string;
+    author: string;
+    description: string;
+    chapterCount: number;
+    chapters: Chapter[];
+    fileSizeBytes: number;
+  }> {
+    if (!file.name.toLowerCase().endsWith('.epub')) {
+      throw new Error('Default catalogue books must be valid .epub files.');
+    }
+    if (file.size === 0) {
+      throw new Error('The selected EPUB file is empty.');
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      throw new Error('EPUB exceeds the 50 MB size limit.');
+    }
+    const baseTitle =
+      file.name.replace(/\.epub$/i, '').replace(/[_-]+/g, ' ').trim() ||
+      'Untitled Classic';
+    const buffer = await file.arrayBuffer();
+    const parsed = await parseEpubArrayBuffer(buffer, baseTitle);
+    return {
+      title: parsed.title,
+      author: parsed.author,
+      description: parsed.description,
+      chapterCount: parsed.chapters.length,
+      chapters: parsed.chapters,
+      fileSizeBytes: file.size,
+    };
+  },
+
+  async createDefaultBook(input: {
+    epubFile: File;
+    coverFile?: File | null;
+    title: string;
+    author: string;
+    translator: string;
+    creditLine: string;
+    description: string;
+    coverVariant?: Book['coverVariant'];
+    featured?: boolean;
+    active?: boolean;
+  }): Promise<Book> {
+    if (!supabase || !isCloudSyncActive() || cloudState.profile?.role !== 'admin') {
+      throw new Error('Publishing default books requires an active admin session.');
+    }
+
+    const preview = await this.parseDefaultEpubPreview(input.epubFile);
+    if (preview.chapterCount === 0) {
+      throw new Error('No readable chapters were found in the uploaded EPUB.');
+    }
+
+    const title = input.title.trim() || preview.title;
+    const author = input.author.trim() || preview.author;
+    const translator = input.translator.trim();
+    const creditLine =
+      input.creditLine.trim() ||
+      (translator ? `Translated by ${translator} · Public domain` : 'Public domain');
+    const description = input.description.trim() || preview.description;
+    const slugBase =
+      title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '') || 'default-book';
+    const slug = `pd-${slugBase}-${Date.now().toString(36)}`;
+    const epubPath = `${slug}.epub`;
+
+    const { error: epubErr } = await supabase.storage
+      .from('default-books')
+      .upload(epubPath, input.epubFile, {
+        contentType: 'application/epub+zip',
+        upsert: false,
+      });
+    if (epubErr) {
+      throw new Error(`Failed to upload shared EPUB to default-books bucket: ${epubErr.message}`);
+    }
+
+    const { data: epubPublic } = supabase.storage
+      .from('default-books')
+      .getPublicUrl(epubPath);
+    const epubUrl = epubPublic.publicUrl;
+
+    let coverImageUrl: string | undefined;
+    let coverPath: string | null = null;
+    if (input.coverFile) {
+      const extMatch = input.coverFile.name.toLowerCase().match(/\.(png|jpe?g|webp)$/);
+      const ext = extMatch ? extMatch[1] : 'png';
+      coverPath = `covers/${slug}.${ext}`;
+      const { error: coverErr } = await supabase.storage
+        .from('default-books')
+        .upload(coverPath, input.coverFile, {
+          contentType: input.coverFile.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+          upsert: true,
+        });
+      if (coverErr) {
+        await supabase.storage.from('default-books').remove([epubPath]);
+        throw new Error(`Failed to upload cover image: ${coverErr.message}`);
+      }
+      coverImageUrl = supabase.storage.from('default-books').getPublicUrl(coverPath).data.publicUrl;
+    }
+
+    const existingDefaults = cloudState.books.filter((b) => b.isPublicDomain);
+    const maxSort = existingDefaults.reduce(
+      (max, b) => Math.max(max, b.sortOrder ?? 0),
+      0
+    );
+
+    const { data: row, error: insertErr } = await supabase
+      .from('books')
+      .insert({
+        user_id: null,
+        slug,
+        title,
+        author,
+        translator: translator || null,
+        credit_line: creditLine,
+        epub_url: epubUrl,
+        format: 'epub',
+        language: 'English',
+        description,
+        cover_variant: input.coverVariant || 'blue',
+        cover_image_url: coverImageUrl || null,
+        featured: input.featured ?? true,
+        is_public_domain: true,
+        active: input.active ?? true,
+        sort_order: maxSort + 1,
+        chapter_count: preview.chapterCount,
+        file_size_bytes: input.epubFile.size,
+        storage_path: epubPath,
+      })
+      .select('*')
+      .single();
+
+    if (insertErr || !row) {
+      await supabase.storage
+        .from('default-books')
+        .remove(coverPath ? [epubPath, coverPath] : [epubPath]);
+      throw new Error(insertErr?.message || 'Could not save default book record.');
+    }
+
+    parsedEpubChaptersCache.set(epubUrl, preview.chapters);
+    await offlineDb.saveParsedDefaultChapters(epubUrl, preview.chapters);
+
+    const created = {
+      ...mapSupabaseBookRow(row as Record<string, unknown>),
+      chapters: preview.chapters,
+    };
+
+    const nextBooks = [...cloudState.books, created];
+    cloudState.books = nextBooks;
+    saveStoredDefaultCatalogue(nextBooks.filter((b) => b.isPublicDomain));
+    return created;
+  },
+
+  async updateDefaultBook(
+    bookId: string,
+    patch: {
+      title: string;
+      author: string;
+      translator: string;
+      creditLine: string;
+      description: string;
+      featured: boolean;
+      active: boolean;
+      coverFile?: File | null;
+      epubFile?: File | null;
+    }
+  ): Promise<Book[]> {
+    if (!supabase || !isCloudSyncActive() || cloudState.profile?.role !== 'admin') {
+      throw new Error('Editing default books requires an active admin session.');
+    }
+
+    const existing = cloudState.books.find((b) => b.id === bookId);
+    if (!existing) throw new Error('Default book not found.');
+
+    const updatePayload: Record<string, unknown> = {
+      title: patch.title.trim(),
+      author: patch.author.trim(),
+      translator: patch.translator.trim() || null,
+      credit_line: patch.creditLine.trim() || null,
+      description: patch.description.trim(),
+      featured: patch.featured,
+      active: patch.active,
+    };
+
+    let newChapters: Chapter[] | null = null;
+    let newEpubUrl: string | undefined;
+
+    if (patch.epubFile) {
+      const preview = await this.parseDefaultEpubPreview(patch.epubFile);
+      if (preview.chapterCount === 0) {
+        throw new Error('No chapters found in replacement EPUB.');
+      }
+      const slug = existing.slug || `pd-book-${bookId.slice(0, 8)}`;
+      const epubPath = `${slug}-${Date.now().toString(36)}.epub`;
+      const { error: upErr } = await supabase.storage
+        .from('default-books')
+        .upload(epubPath, patch.epubFile, {
+          contentType: 'application/epub+zip',
+          upsert: false,
+        });
+      if (upErr) throw new Error(`Failed to upload EPUB: ${upErr.message}`);
+      newEpubUrl = supabase.storage.from('default-books').getPublicUrl(epubPath).data.publicUrl;
+      updatePayload.epub_url = newEpubUrl;
+      updatePayload.storage_path = epubPath;
+      updatePayload.chapter_count = preview.chapterCount;
+      updatePayload.file_size_bytes = patch.epubFile.size;
+      newChapters = preview.chapters;
+      parsedEpubChaptersCache.set(newEpubUrl, preview.chapters);
+      await offlineDb.saveParsedDefaultChapters(newEpubUrl, preview.chapters);
+    }
+
+    if (patch.coverFile) {
+      const extMatch = patch.coverFile.name.toLowerCase().match(/\.(png|jpe?g|webp)$/);
+      const ext = extMatch ? extMatch[1] : 'png';
+      const slug = existing.slug || `pd-book-${bookId.slice(0, 8)}`;
+      const coverPath = `covers/${slug}-${Date.now().toString(36)}.${ext}`;
+      const { error: coverErr } = await supabase.storage
+        .from('default-books')
+        .upload(coverPath, patch.coverFile, {
+          contentType: patch.coverFile.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+          upsert: true,
+        });
+      if (coverErr) throw new Error(`Failed to upload cover: ${coverErr.message}`);
+      updatePayload.cover_image_url = supabase.storage
+        .from('default-books')
+        .getPublicUrl(coverPath).data.publicUrl;
+    }
+
+    const { data: updatedRow, error } = await supabase
+      .from('books')
+      .update(updatePayload)
+      .eq('id', bookId)
+      .select('*')
+      .single();
+
+    if (error || !updatedRow) {
+      throw new Error(error?.message || 'Could not update default book.');
+    }
+
+    const mapped = mapSupabaseBookRow(updatedRow as Record<string, unknown>);
+    if (newChapters) mapped.chapters = newChapters;
+    else mapped.chapters = existing.chapters;
+
+    cloudState.books = cloudState.books.map((b) => (b.id === bookId ? mapped : b));
+    saveStoredDefaultCatalogue(cloudState.books.filter((b) => b.isPublicDomain));
+    return cloudState.books;
+  },
+
+  async toggleDefaultBookActive(bookId: string): Promise<Book[]> {
+    if (!supabase || !isCloudSyncActive() || cloudState.profile?.role !== 'admin') {
+      throw new Error('Changing catalogue visibility requires an active admin session.');
+    }
+    const target = cloudState.books.find((b) => b.id === bookId);
+    if (!target) return cloudState.books;
+    const nextActive = target.active === false;
+
+    const { error } = await supabase
+      .from('books')
+      .update({ active: nextActive })
+      .eq('id', bookId);
+    if (error) throw new Error(`Could not update book status: ${error.message}`);
+
+    cloudState.books = cloudState.books.map((b) =>
+      b.id === bookId ? { ...b, active: nextActive } : b
+    );
+    saveStoredDefaultCatalogue(cloudState.books.filter((b) => b.isPublicDomain));
+    return cloudState.books;
+  },
+
+  async reorderDefaultBook(bookId: string, direction: 'up' | 'down'): Promise<Book[]> {
+    if (!supabase || !isCloudSyncActive() || cloudState.profile?.role !== 'admin') {
+      throw new Error('Reordering the catalogue requires an active admin session.');
+    }
+    const defaults = cloudState.books
+      .filter((b) => b.isPublicDomain)
+      .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999));
+    const idx = defaults.findIndex((b) => b.id === bookId);
+    if (idx < 0) return cloudState.books;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= defaults.length) return cloudState.books;
+
+    const reordered = [...defaults];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+
+    const updatedDefaults = reordered.map((b, i) => ({
+      ...b,
+      sortOrder: i + 1,
+    }));
+
+    await Promise.all(
+      updatedDefaults.map(async (b) => {
+        const { error } = await supabase!
+          .from('books')
+          .update({ sort_order: b.sortOrder })
+          .eq('id', b.id);
+        if (error) throw new Error(`Failed to reorder ${b.title}: ${error.message}`);
+      })
+    );
+
+    const nonDefaults = cloudState.books.filter((b) => !b.isPublicDomain);
+    cloudState.books = [...nonDefaults, ...updatedDefaults];
+    saveStoredDefaultCatalogue(updatedDefaults);
+    return cloudState.books;
+  },
+
+  async deleteDefaultBook(bookId: string): Promise<Book[]> {
+    if (!supabase || !isCloudSyncActive() || cloudState.profile?.role !== 'admin') {
+      throw new Error('Deleting default books requires an active admin session.');
+    }
+    const target = cloudState.books.find((b) => b.id === bookId);
+    if (!target) return cloudState.books;
+
+    if (target.storagePath) {
+      await supabase.storage.from('default-books').remove([target.storagePath]);
+    }
+    if (target.coverImageUrl && target.coverImageUrl.includes('/default-books/')) {
+      const marker = '/default-books/';
+      const pos = target.coverImageUrl.indexOf(marker);
+      if (pos >= 0) {
+        const coverKey = decodeURIComponent(target.coverImageUrl.slice(pos + marker.length));
+        await supabase.storage.from('default-books').remove([coverKey]);
+      }
+    }
+
+    const { error } = await supabase.from('books').delete().eq('id', bookId);
+    if (error) throw new Error(`Could not delete default book: ${error.message}`);
+
+    cloudState.books = cloudState.books.filter((b) => b.id !== bookId);
+    saveStoredDefaultCatalogue(cloudState.books.filter((b) => b.isPublicDomain));
+    return cloudState.books;
   },
 };
