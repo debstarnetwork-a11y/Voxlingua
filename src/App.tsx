@@ -186,6 +186,9 @@ export default function App() {
   const handleOpenBook = (bookId: string) => {
     setActiveBookId(bookId);
     navigateTo('reader');
+    void bookService.hydrateBook(bookId).then((hydrated) => {
+      setBooks(hydrated);
+    });
   };
 
   const handleUploadFile = async (file: File) => {

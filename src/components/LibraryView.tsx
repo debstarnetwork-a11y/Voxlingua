@@ -149,8 +149,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       return (
         b.title.toLowerCase().includes(q) ||
         b.author.toLowerCase().includes(q) ||
+        (b.translator || '').toLowerCase().includes(q) ||
         b.description.toLowerCase().includes(q) ||
-        cats.some((c) => c.toLowerCase().includes(q))
+        cats.some((c) => c.toLowerCase().includes(q)) ||
+        (b.searchableWorks || []).some((w) => w.toLowerCase().includes(q)) ||
+        b.chapters.some((c) => c.title.toLowerCase().includes(q))
       );
     });
     return sortBooksList(list);
@@ -177,6 +180,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const prog = progressMap[book.id];
     const pct = prog ? Math.round(prog.overallPercent) : 0;
     const cats = getBookCategories(book);
+    const trimmedQ = searchQuery.trim().toLowerCase();
+    const matchedWork =
+      trimmedQ.length >= 2
+        ? (book.searchableWorks || []).find((w) => w.toLowerCase().includes(trimmedQ)) ||
+          book.chapters.find((c) => c.title.toLowerCase().includes(trimmedQ))?.title
+        : undefined;
 
     return (
       <article
@@ -213,9 +222,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                      cat === 'JAMB Literature'
+                      cat === 'JAMB Literature' || cat === 'Writing & Creativity'
                         ? 'bg-orange-100 text-orange-800 hover:bg-orange-200'
-                        : cat === 'My Uploads'
+                        : cat === 'My Uploads' || cat === 'Ancient & Classic Philosophers'
                         ? 'bg-purple-100 text-purple-800 hover:bg-purple-200'
                         : 'bg-blue-50 text-blue-800 hover:bg-blue-100'
                     }`}
@@ -224,6 +233,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </button>
                 ))}
               </div>
+              {matchedWork && (
+                <p className="mt-1.5 inline-flex items-center rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[11px] font-semibold text-blue-800">
+                  Includes: {matchedWork}
+                </p>
+              )}
             </div>
           </div>
 
@@ -392,7 +406,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by title, author, or category..."
+            placeholder="Search title, author, poem, philosopher, or category..."
             aria-label="Search library books"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           />

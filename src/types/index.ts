@@ -37,6 +37,7 @@ export interface Book {
   coverVariant: 'blue' | 'purple' | 'orange' | 'indigo';
   coverImageUrl?: string;
   categories?: string[];
+  searchableWorks?: string[];
   featured: boolean;
   isPublicDomain?: boolean;
   active?: boolean;
@@ -115,6 +116,8 @@ export const LIBRARY_CATEGORIES = [
   'Poetry',
   'Classics',
   'Philosophy',
+  'Ancient & Classic Philosophers',
+  'Writing & Creativity',
   'Fiction',
   'Mystery',
   'Romance',

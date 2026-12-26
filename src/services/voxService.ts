@@ -151,6 +151,7 @@ function getStoredDefaultCatalogue(): Book[] {
             Array.isArray(c.categories) && c.categories.length > 0
               ? c.categories
               : bundled.categories,
+          searchableWorks: c.searchableWorks || bundled.searchableWorks,
           creditLine: c.creditLine || bundled.creditLine,
           chapters: [],
         });
@@ -222,6 +223,7 @@ function mapSupabaseBookRow(
       rowCategories.length > 0
         ? rowCategories
         : defaultMeta?.categories || (isPublicDomain ? ['Classics'] : ['My Uploads']),
+    searchableWorks: defaultMeta?.searchableWorks,
     featured: Boolean(row.featured),
     isPublicDomain,
     active: row.active !== undefined ? Boolean(row.active) : true,
@@ -1187,30 +1189,42 @@ export const bookService = {
     }
 
     if (needsParse.length > 0) {
-      await Promise.all(
-        needsParse.map(async (book) => {
-          if (!book.epubUrl) return;
-          const memCached = parsedEpubChaptersCache.get(book.epubUrl);
-          if (memCached && memCached.length > 0) return;
+      // 2a. Hydrate already-cached chapters from IndexedDB immediately
+      const toFetch: Book[] = [];
+      for (const book of needsParse) {
+        if (!book.epubUrl) continue;
+        const memCached = parsedEpubChaptersCache.get(book.epubUrl);
+        if (memCached && memCached.length > 0) continue;
 
-          const idbCached = await offlineDb.getParsedDefaultChapters(book.epubUrl);
-          if (idbCached && idbCached.length > 0) {
-            parsedEpubChaptersCache.set(book.epubUrl, idbCached);
-            return;
-          }
+        const idbCached = await offlineDb.getParsedDefaultChapters(book.epubUrl);
+        if (idbCached && idbCached.length > 0) {
+          parsedEpubChaptersCache.set(book.epubUrl, idbCached);
+        } else {
+          toFetch.push(book);
+        }
+      }
 
-          try {
-            const res = await fetch(book.epubUrl);
-            if (!res.ok) return;
-            const buffer = await res.arrayBuffer();
-            const parsed = await parseEpubArrayBuffer(buffer, book.title);
-            parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
-            await offlineDb.saveParsedDefaultChapters(book.epubUrl, parsed.chapters);
-          } catch (err) {
-            console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
-          }
-        })
-      );
+      // 2b. Parse remaining uncached EPUBs in bounded batches so mobile UI stays responsive
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
+        const batch = toFetch.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (book) => {
+            if (!book.epubUrl) return;
+            if (parsedEpubChaptersCache.has(book.epubUrl)) return;
+            try {
+              const res = await fetch(book.epubUrl);
+              if (!res.ok) return;
+              const buffer = await res.arrayBuffer();
+              const parsed = await parseEpubArrayBuffer(buffer, book.title);
+              parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
+              await offlineDb.saveParsedDefaultChapters(book.epubUrl, parsed.chapters);
+            } catch (err) {
+              console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
+            }
+          })
+        );
+      }
     }
 
     const refreshed = adapter.getBooks().map((b) => {
@@ -1224,6 +1238,41 @@ export const bookService = {
     });
     adapter.saveBooks(refreshed);
     return refreshed;
+  },
+
+  async hydrateBook(bookId: string): Promise<Book[]> {
+    const adapter = getAdapter();
+    const list = adapter.getBooks();
+    const target = list.find((b) => b.id === bookId);
+    if (!target || target.chapters.length > 0 || !target.epubUrl) {
+      return list;
+    }
+
+    if (!parsedEpubChaptersCache.has(target.epubUrl)) {
+      const idbCached = await offlineDb.getParsedDefaultChapters(target.epubUrl);
+      if (idbCached && idbCached.length > 0) {
+        parsedEpubChaptersCache.set(target.epubUrl, idbCached);
+      } else {
+        try {
+          const res = await fetch(target.epubUrl);
+          if (res.ok) {
+            const buffer = await res.arrayBuffer();
+            const parsed = await parseEpubArrayBuffer(buffer, target.title);
+            parsedEpubChaptersCache.set(target.epubUrl, parsed.chapters);
+            await offlineDb.saveParsedDefaultChapters(target.epubUrl, parsed.chapters);
+          }
+        } catch (err) {
+          console.warn(`[VoxLingua] Could not load book ${target.title}:`, err);
+        }
+      }
+    }
+
+    const parsed = parsedEpubChaptersCache.get(target.epubUrl);
+    if (!parsed || parsed.length === 0) return list;
+
+    const updated = list.map((b) => (b.id === bookId ? { ...b, chapters: parsed } : b));
+    adapter.saveBooks(updated);
+    return updated;
   },
 
   async importBookFile(file: File): Promise<Book> {
