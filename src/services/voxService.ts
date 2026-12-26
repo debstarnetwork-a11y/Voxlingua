@@ -1243,7 +1243,7 @@ export const bookService = {
   async hydrateBook(bookId: string): Promise<Book[]> {
     const adapter = getAdapter();
     const list = adapter.getBooks();
-    const target = list.find((b) => b.id === bookId);
+    const target = list.find((b) => b.id === bookId || (b.slug && b.slug === bookId));
     if (!target || target.chapters.length > 0 || !target.epubUrl) {
       return list;
     }
@@ -1270,7 +1270,9 @@ export const bookService = {
     const parsed = parsedEpubChaptersCache.get(target.epubUrl);
     if (!parsed || parsed.length === 0) return list;
 
-    const updated = list.map((b) => (b.id === bookId ? { ...b, chapters: parsed } : b));
+    const updated = list.map((b) =>
+      b.id === target.id || (target.slug && b.slug === target.slug) ? { ...b, chapters: parsed } : b
+    );
     adapter.saveBooks(updated);
     return updated;
   },

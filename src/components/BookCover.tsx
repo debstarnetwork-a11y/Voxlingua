@@ -35,7 +35,8 @@ export const BookCover: React.FC<BookCoverProps> = ({ book, size = 'md' }) => {
         src={book.coverImageUrl}
         alt={`${book.title} cover`}
         referrerPolicy="no-referrer"
-        loading={book.coverImageUrl.startsWith('/') ? 'eager' : 'lazy'}
+        loading="lazy"
+        decoding="async"
         onError={() => setImgFailed(true)}
         className={`${dims} shrink-0 rounded-lg object-cover border border-slate-200 bg-slate-100 shadow-sm`}
       />

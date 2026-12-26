@@ -74,7 +74,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onGoToSettings,
 }) => {
   const book = useMemo(
-    () => books.find((b) => b.id === activeBookId) || books[0] || null,
+    () =>
+      books.find((b) => b.id === activeBookId || (b.slug && b.slug === activeBookId)) ||
+      books[0] ||
+      null,
     [books, activeBookId]
   );
 

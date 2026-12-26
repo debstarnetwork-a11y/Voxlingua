@@ -82,27 +82,42 @@ export default function App() {
   );
   const [translatePrefill, setTranslatePrefill] = useState('');
 
+  const applyUpdatedBooks = useCallback((nextBooks: Book[]) => {
+    setBooks((prevBooks) => {
+      setActiveBookId((prevActive) => {
+        if (!prevActive) return nextBooks[0]?.id ?? null;
+        if (nextBooks.some((b) => b.id === prevActive)) return prevActive;
+        const prevBook = prevBooks.find((b) => b.id === prevActive);
+        const bySlug = nextBooks.find(
+          (b) =>
+            (b.slug && b.slug === prevActive) ||
+            (prevBook?.slug && b.slug === prevBook.slug) ||
+            (prevBook?.title && b.title === prevBook.title && b.author === prevBook.author)
+        );
+        return bySlug ? bySlug.id : (nextBooks[0]?.id ?? null);
+      });
+      return nextBooks;
+    });
+  }, []);
+
   const refreshAllData = useCallback(() => {
     const nextBooks = bookService.listBooks();
-    setBooks(nextBooks);
-    setActiveBookId((prev) =>
-      nextBooks.some((b) => b.id === prev) ? prev : nextBooks[0]?.id ?? null
-    );
+    applyUpdatedBooks(nextBooks);
     setProgressMap(bookService.getAllProgress());
     setBookmarks(bookService.getBookmarks());
     setSettings(settingsService.getSettings());
     setLanguages(translationService.getLanguages(false));
     void bookService.hydrateDefaultBooks().then((hydrated) => {
-      setBooks(hydrated);
+      applyUpdatedBooks(hydrated);
     });
-  }, []);
+  }, [applyUpdatedBooks]);
 
   // Restore Supabase Auth session on mount, hydrate bundled EPUBs, and subscribe to auth changes
   useEffect(() => {
     let active = true;
 
     void bookService.hydrateDefaultBooks().then((hydrated) => {
-      if (active) setBooks(hydrated);
+      if (active) applyUpdatedBooks(hydrated);
     });
 
     const hydrateSession = async () => {
@@ -132,7 +147,7 @@ export default function App() {
       active = false;
       listener.subscription.unsubscribe();
     };
-  }, [refreshAllData]);
+  }, [refreshAllData, applyUpdatedBooks]);
 
   // Flush queued offline progress, bookmarks, and settings when connectivity returns
   useEffect(() => {
@@ -187,7 +202,7 @@ export default function App() {
     setActiveBookId(bookId);
     navigateTo('reader');
     void bookService.hydrateBook(bookId).then((hydrated) => {
-      setBooks(hydrated);
+      applyUpdatedBooks(hydrated);
     });
   };
 

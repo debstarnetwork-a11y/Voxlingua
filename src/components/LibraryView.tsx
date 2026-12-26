@@ -156,7 +156,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         b.chapters.some((c) => c.title.toLowerCase().includes(q))
       );
     });
-    return sortBooksList(list);
+    const sorted = sortBooksList(list);
+    if (q && sortMode === 'catalogue') {
+      const score = (b: Book): number => {
+        const titleLower = b.title.toLowerCase();
+        if (titleLower === q) return 0;
+        if (titleLower.startsWith(q)) return 1;
+        if (titleLower.includes(q)) return 2;
+        if (b.author.toLowerCase().includes(q)) return 3;
+        if ((b.searchableWorks || []).some((w) => w.toLowerCase().includes(q))) return 4;
+        if (b.description.toLowerCase().includes(q) || getBookCategories(b).some((c) => c.toLowerCase().includes(q))) return 5;
+        return 6;
+      };
+      return [...sorted].sort((a, b) => score(a) - score(b));
+    }
+    return sorted;
   }, [visibleBooks, progressMap, searchQuery, selectedCategory, sortMode]);
 
   const showCategoryShelves =
