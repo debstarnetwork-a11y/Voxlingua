@@ -66,6 +66,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     jesusURI: '',
     dialogueURI: '',
   },
+  keepScreenAwake: true,
 };
 
 /**
@@ -125,9 +126,41 @@ const uploadedBooksCache = new Map<string, Book>();
 
 function getStoredDefaultCatalogue(): Book[] {
   const cached = safeReadJSON<Book[] | null>(STORAGE_KEYS.DEFAULT_CATALOGUE, null);
-  const base =
-    Array.isArray(cached) && cached.length > 0 ? cached : DEFAULT_PUBLIC_DOMAIN_BOOKS;
-  return [...base]
+  const byKey = new Map<string, Book>();
+
+  // Always seed bundled defaults first so newly added books and updated covers/categories appear immediately
+  for (const def of DEFAULT_PUBLIC_DOMAIN_BOOKS) {
+    byKey.set(def.slug || def.id, { ...def });
+  }
+
+  if (Array.isArray(cached) && cached.length > 0) {
+    for (const c of cached) {
+      const key = c.slug || c.id;
+      const bundled = DEFAULT_PUBLIC_DOMAIN_BOOKS.find(
+        (d) => d.slug === key || d.id === key
+      );
+      if (bundled) {
+        // Keep remote admin overrides (active, featured, sortOrder) while ensuring exact original covers & categories
+        const keepRemoteCover =
+          c.coverImageUrl && c.coverImageUrl.startsWith('http');
+        byKey.set(key, {
+          ...bundled,
+          ...c,
+          coverImageUrl: keepRemoteCover ? c.coverImageUrl : bundled.coverImageUrl,
+          categories:
+            Array.isArray(c.categories) && c.categories.length > 0
+              ? c.categories
+              : bundled.categories,
+          creditLine: c.creditLine || bundled.creditLine,
+          chapters: [],
+        });
+      } else {
+        byKey.set(key, c);
+      }
+    }
+  }
+
+  return Array.from(byKey.values())
     .sort((a, b) => (a.sortOrder ?? 999) - (b.sortOrder ?? 999))
     .map((b) => ({
       ...b,
@@ -158,6 +191,16 @@ function mapSupabaseBookRow(
       ? parsedEpubChaptersCache.get(epubUrl) || []
       : chaptersByBook?.get(id) || [];
 
+  const rowCover = row.cover_image_url ? String(row.cover_image_url) : '';
+  const resolvedCoverUrl =
+    defaultMeta && rowCover && !rowCover.startsWith('http')
+      ? defaultMeta.coverImageUrl
+      : rowCover || defaultMeta?.coverImageUrl;
+
+  const rowCategories = Array.isArray(row.categories)
+    ? row.categories.map(String).filter(Boolean)
+    : [];
+
   return {
     id,
     userId: row.user_id ? String(row.user_id) : null,
@@ -174,9 +217,11 @@ function mapSupabaseBookRow(
       (row.cover_variant as Book['coverVariant']) ||
       defaultMeta?.coverVariant ||
       'blue',
-    coverImageUrl: row.cover_image_url
-      ? String(row.cover_image_url)
-      : defaultMeta?.coverImageUrl,
+    coverImageUrl: resolvedCoverUrl,
+    categories:
+      rowCategories.length > 0
+        ? rowCategories
+        : defaultMeta?.categories || (isPublicDomain ? ['Classics'] : ['My Uploads']),
     featured: Boolean(row.featured),
     isPublicDomain,
     active: row.active !== undefined ? Boolean(row.active) : true,

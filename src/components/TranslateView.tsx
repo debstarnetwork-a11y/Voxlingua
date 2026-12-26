@@ -242,7 +242,7 @@ export const TranslateView: React.FC<TranslateViewProps> = ({
         <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex items-center justify-between gap-2 mb-3">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Original Text
+              Original Text · Live Translation (Online Only)
             </span>
             <span className="font-mono-tabular text-xs text-slate-400">
               {sourceText.length} chars

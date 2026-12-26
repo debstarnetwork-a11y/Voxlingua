@@ -36,6 +36,7 @@ export interface Book {
   description: string;
   coverVariant: 'blue' | 'purple' | 'orange' | 'indigo';
   coverImageUrl?: string;
+  categories?: string[];
   featured: boolean;
   isPublicDomain?: boolean;
   active?: boolean;
@@ -108,6 +109,29 @@ export interface SpeechPhase {
   role: VoiceRole;
 }
 
+export const LIBRARY_CATEGORIES = [
+  'JAMB Literature',
+  'Drama/Shakespeare',
+  'Poetry',
+  'Classics',
+  'Philosophy',
+  'Fiction',
+  'Mystery',
+  'Romance',
+  'Adventure',
+  'Horror/Gothic',
+  'Children',
+  'Nonfiction',
+  'Biography',
+  'History',
+  'Science',
+  'Religion & Spirituality',
+  'Self-Development',
+  'My Uploads',
+] as const;
+
+export type LibraryCategory = (typeof LIBRARY_CATEGORIES)[number];
+
 export interface AppSettings {
   apiKeys: ApiKeysConfig;
   defaultVoiceURI: string;
@@ -119,6 +143,7 @@ export interface AppSettings {
   bibleTranslation: BibleTranslationId;
   characterVoicesEnabled: boolean;
   voiceRoles: VoiceRoleSettings;
+  keepScreenAwake: boolean;
 }
 
 export interface BibleBookMeta {

@@ -10,7 +10,9 @@ import {
   RotateCcw,
   ShieldCheck,
   Square,
+  Sun,
 } from 'lucide-react';
+import { usePlaybackLifecycle } from '../services/playbackLifecycle';
 import {
   BIBLE_BOOKS,
   BIBLE_VERSIONS,
@@ -141,6 +143,52 @@ export const BibleView: React.FC<BibleViewProps> = ({
   const translationPrefetchRef = useRef<
     Map<string, Promise<TranslationResult | TranslationError>>
   >(new Map());
+
+  const handlePrevBibleChapter = () => {
+    const idx = BIBLE_BOOKS.findIndex((b) => b.name === bookName);
+    if (chapterNum > 1) {
+      setChapterNum(chapterNum - 1);
+    } else if (idx > 0) {
+      const prevBook = BIBLE_BOOKS[idx - 1];
+      setBookName(prevBook.name);
+      setChapterNum(prevBook.chapters);
+    }
+  };
+
+  const handleNextBibleChapter = () => {
+    const nextRef = getNextBibleChapter(bookName, chapterNum);
+    if (nextRef) {
+      setBookName(nextRef.book);
+      setChapterNum(nextRef.chapter);
+    }
+  };
+
+  const lifecycle = usePlaybackLifecycle({
+    isPlaying,
+    isPaused,
+    keepScreenAwake: settings.keepScreenAwake ?? true,
+    title: `${bookName} ${chapterNum} (${BIBLE_VERSIONS[translationId].shortName})`,
+    artist: 'VoxLingua Public-Domain Bible',
+    album: BIBLE_VERSIONS[translationId].name,
+    artworkUrl: '/pwa-512x512.png',
+    onPlay: () => {
+      if (isPaused) {
+        playFromPhaseIndex(activePhaseIndex ?? 0);
+      } else if (!isPlaying) {
+        playFromPhaseIndex(0);
+      }
+    },
+    onPause: () => {
+      if (isPlaying && !isPaused) {
+        playbackRef.current += 1;
+        ttsService.stop();
+        setIsPaused(true);
+      }
+    },
+    onStop: () => stopAudio(),
+    onPrevious: handlePrevBibleChapter,
+    onNext: handleNextBibleChapter,
+  });
 
   const selectedBookMeta = useMemo(
     () => BIBLE_BOOKS.find((b) => b.name === bookName) || BIBLE_BOOKS[18],
@@ -695,6 +743,34 @@ export const BibleView: React.FC<BibleViewProps> = ({
               >
                 Character voices: {settings.characterVoicesEnabled ? 'On' : 'Off'}
               </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    keepScreenAwake: !(settings.keepScreenAwake ?? true),
+                  })
+                }
+                aria-pressed={settings.keepScreenAwake ?? true}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  (settings.keepScreenAwake ?? true)
+                    ? lifecycle.wakeLockActive
+                      ? 'border-orange-400 bg-orange-50 text-orange-800'
+                      : 'border-blue-200 bg-blue-50 text-blue-800'
+                    : 'border-slate-300 bg-white text-slate-600'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  Wake Lock:{' '}
+                  {(settings.keepScreenAwake ?? true)
+                    ? lifecycle.wakeLockActive
+                      ? 'Active'
+                      : 'On'
+                    : 'Off'}
+                </span>
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -810,6 +886,32 @@ export const BibleView: React.FC<BibleViewProps> = ({
             </div>
           </div>
         )}
+
+        {lifecycle.backgroundPauseNote && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-slate-800">
+            <span>{lifecycle.backgroundPauseNote}</span>
+            <button
+              type="button"
+              onClick={() => {
+                lifecycle.clearBackgroundPauseNote();
+                playFromPhaseIndex(activePhaseIndex ?? 0);
+              }}
+              className="font-semibold text-blue-700 hover:underline whitespace-nowrap"
+            >
+              Resume exact verse
+            </button>
+          </div>
+        )}
+
+        <p className="text-[11px] text-slate-500">
+          {lifecycle.mediaSessionSupported ? 'Lock-screen Media Session enabled · ' : ''}
+          {(settings.keepScreenAwake ?? true)
+            ? lifecycle.wakeLockSupported
+              ? 'Wake Lock keeps screen awake while playing (some mobile OS browsers still pause speech on manual lock; exact verse stays saved for Resume).'
+              : 'Wake Lock unsupported on this browser; exact verse stays saved for Resume.'
+            : 'Wake Lock off · exact verse stays saved for Resume.'}
+          {' · '}Chapter translation is online-only (requires internet + your API key).
+        </p>
 
         {ttsNotice && (
           <p role="status" className="text-xs text-orange-700">

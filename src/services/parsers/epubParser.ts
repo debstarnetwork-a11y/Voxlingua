@@ -112,6 +112,9 @@ function isBoilerplateLabel(label: string, fragmentId: string | null): boolean {
     "THREE HUNDRED AESOP'S FABLES",
     'AESOP’S FABLES',
     "AESOP'S FABLES",
+    'PRIDE. AND PREJUDICE',
+    'PRIDE AND PREJUDICE',
+    'DRAMATIS PERSONÆ',
     'THE THOUGHTS',
     'OF THE EMPEROR',
     'MARCUS AURELIUS ANTONINUS',
@@ -132,6 +135,11 @@ function normalizeTocTitle(label: string): string {
   );
   if (medMatch) {
     return `Book ${medMatch[1].toUpperCase()}`;
+  }
+  // Strip accidental illustration alt-text prepended before "CHAPTER ..." inside an <h2>
+  const chInlineMatch = clean.match(/^.+\b(CHAPTER\s+(?:[IVXLCDM]+|\d+)\b.*)$/i);
+  if (chInlineMatch && chInlineMatch[1].length >= 9) {
+    return chInlineMatch[1].trim().slice(0, 110);
   }
   return clean.slice(0, 110);
 }
@@ -192,6 +200,27 @@ function parseNcxToc(ncxXml: string, ncxDir: string): TocEntry[] {
     const label = sanitizePlainText(labelEl?.textContent || '').replace(/\s+/g, ' ');
     const rawSrc = contentEl?.getAttribute('src') || '';
     if (!rawSrc) continue;
+    // Skip nested bare Roman sub-section markers (e.g. I., II., III. inside Sherlock Holmes stories)
+    // ONLY when parent navPoint is a non-boilerplate chapter/story in the SAME HTML file
+    const parentNp = np.parentElement;
+    if (
+      parentNp &&
+      parentNp.tagName.toLowerCase() === 'navpoint' &&
+      /^[IVXLCDM]+\.?$/i.test(label)
+    ) {
+      const parentLabel = sanitizePlainText(
+        parentNp.querySelector(':scope > navLabel > text')?.textContent || ''
+      ).replace(/\s+/g, ' ');
+      const parentSrc = parentNp.querySelector(':scope > content')?.getAttribute('src') || '';
+      const parentPath = parentSrc
+        ? resolveRelativePath(ncxDir, decodeURIComponent(parentSrc.split('#')[0]))
+        : '';
+      const [rawRel] = rawSrc.split('#');
+      const curPath = resolveRelativePath(ncxDir, decodeURIComponent(rawRel));
+      if (!isBoilerplateLabel(parentLabel, null) && parentPath === curPath) {
+        continue;
+      }
+    }
     const [rawRel, fragment] = rawSrc.split('#');
     const path = resolveRelativePath(ncxDir, decodeURIComponent(rawRel));
     entries.push({

@@ -602,6 +602,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 included in Stage 1.
               </p>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  Keep Screen Awake While Listening (Screen Wake Lock)
+                </p>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Requests the browser Wake Lock API during playback and integrates Media Session lock-screen controls. If your phone or OS pauses speech on manual screen lock, exact reading position is saved for instant Resume.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.keepScreenAwake ?? true}
+                  onChange={(e) =>
+                    setDraft({ ...draft, keepScreenAwake: e.target.checked })
+                  }
+                  className="h-4 w-4 accent-blue-700"
+                />
+                <span>Keep screen awake</span>
+              </label>
+            </div>
           </div>
 
           <div className="pt-2 flex flex-wrap items-center justify-between gap-3">

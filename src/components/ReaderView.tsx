@@ -13,9 +13,12 @@ import {
   Play,
   RotateCcw,
   Square,
+  Sun,
   Trash2,
   Volume2,
 } from 'lucide-react';
+import { BookCover } from './BookCover';
+import { usePlaybackLifecycle } from '../services/playbackLifecycle';
 import {
   AppSettings,
   Book,
@@ -184,8 +187,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const sentences = useMemo(() => phases.map((p) => p.text), [phases]);
   phasesRef.current = phases;
 
-  // Save reading progress whenever chapter or sentence advances
-  useEffect(() => {
+  const persistCurrentReadingPosition = useCallback(() => {
     if (!book || !currentChapter) return;
     const totalChapters = Math.max(1, book.chapters.length);
     const chProgress =
@@ -203,7 +205,48 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       overallPercent: overall,
       updatedAt: new Date().toISOString(),
     });
-  }, [book?.id, chapterIndex, activeSentenceIdx, sentences.length]);
+  }, [book, currentChapter, chapterIndex, activeSentenceIdx, sentences.length, onSaveProgress]);
+
+  const lifecycle = usePlaybackLifecycle({
+    isPlaying,
+    isPaused,
+    keepScreenAwake: settings.keepScreenAwake ?? true,
+    title: currentChapter ? `${book?.title || 'Book'} · ${currentChapter.title}` : book?.title || 'VoxLingua',
+    artist: book?.author || 'VoxLingua Reader',
+    album: book?.title || 'VoxLingua Library',
+    artworkUrl: book?.coverImageUrl,
+    onPlay: () => {
+      if (isPaused) {
+        speakFromIndex(activeSentenceIdx, chapterIndex);
+      } else if (!isPlaying) {
+        speakFromIndex(activeSentenceIdx, chapterIndex);
+      }
+    },
+    onPause: () => {
+      if (isPlaying && !isPaused) {
+        playbackSessionRef.current += 1;
+        ttsService.stop();
+        setIsPaused(true);
+        recordElapsedAudio();
+        persistCurrentReadingPosition();
+      }
+    },
+    onStop: () => stopAudio(),
+    onPrevious:
+      book && chapterIndex > 0
+        ? () => handleSelectChapter(chapterIndex - 1)
+        : undefined,
+    onNext:
+      book && chapterIndex + 1 < book.chapters.length
+        ? () => handleSelectChapter(chapterIndex + 1)
+        : undefined,
+    onPersistPosition: persistCurrentReadingPosition,
+  });
+
+  // Save reading progress whenever chapter or sentence advances
+  useEffect(() => {
+    persistCurrentReadingPosition();
+  }, [persistCurrentReadingPosition]);
 
   // Sleep timer countdown (pauses while user is paused)
   useEffect(() => {
@@ -517,6 +560,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <List className="h-4 w-4" aria-hidden="true" />
             Chapters
           </button>
+          <BookCover book={book} size="sm" />
           <div className="min-w-0">
             <select
               value={book.id}
@@ -757,6 +801,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <span className="whitespace-nowrap">Auto-next chapter</span>
             </label>
 
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSettings({
+                  ...settings,
+                  keepScreenAwake: !(settings.keepScreenAwake ?? true),
+                })
+              }
+              aria-pressed={settings.keepScreenAwake ?? true}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                (settings.keepScreenAwake ?? true)
+                  ? lifecycle.wakeLockActive
+                    ? 'border-orange-400 bg-orange-50 text-orange-800'
+                    : 'border-blue-200 bg-blue-50 text-blue-800'
+                  : 'border-slate-300 bg-white text-slate-600'
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                Keep screen awake:{' '}
+                {(settings.keepScreenAwake ?? true)
+                  ? lifecycle.wakeLockActive
+                    ? 'Active'
+                    : 'On'
+                  : 'Off'}
+              </span>
+            </button>
+
             {/* Sleep Timer */}
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
               <Clock className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
@@ -786,6 +858,36 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
           </div>
         </div>
+
+        {(lifecycle.backgroundPauseNote || lifecycle.wakeLockNotice || !lifecycle.wakeLockSupported) && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-slate-700">
+            <span>
+              {lifecycle.backgroundPauseNote ||
+                lifecycle.wakeLockNotice ||
+                'Wake Lock API is unavailable in this browser; exact reading spot stays saved for Resume if your screen locks.'}
+            </span>
+            {lifecycle.backgroundPauseNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  lifecycle.clearBackgroundPauseNote();
+                  speakFromIndex(activeSentenceIdx, chapterIndex);
+                }}
+                className="font-semibold text-blue-700 hover:underline whitespace-nowrap"
+              >
+                Resume from phase {activeSentenceIdx + 1}
+              </button>
+            )}
+          </div>
+        )}
+
+        <p className="mt-2 text-[11px] text-slate-500">
+          Screen-off &amp; lock controls: {lifecycle.mediaSessionSupported ? 'Media Session lock-screen controls active · ' : ''}
+          {(settings.keepScreenAwake ?? true)
+            ? 'Wake Lock keeps screen awake while listening when supported; if your mobile browser pauses speech on manual screen lock, exact position is saved for instant Resume.'
+            : 'Wake Lock off — your device may sleep during playback; exact position stays saved for Resume.'}
+          {' · '}Follow-along translation is online-only (requires internet + your API key).
+        </p>
 
         {ttsError && (
           <div
