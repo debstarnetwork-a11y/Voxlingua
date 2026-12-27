@@ -10,6 +10,7 @@ import {
   LogIn,
   LogOut,
   Play,
+  Smartphone,
   Square,
   Trash2,
   Upload,
@@ -19,6 +20,7 @@ import { AppSettings, AuthSessionInfo, BibleTranslationId, LanguageOption, Reade
 import { resolveVoicePlaybackParams } from '../services/voiceRoles';
 import { authService, settingsService, translationService, ttsService } from '../services/voxService';
 import { LanguageSelector } from './LanguageSelector';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -150,6 +152,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           Your BYOK translation API keys stay strictly in browser localStorage. Account preferences, books, bookmarks, and reading progress sync to Supabase when signed in.
         </p>
       </div>
+
+      {/* Install App (PWA) */}
+      <section className="rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50/70 via-white to-orange-50/70 p-6 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Smartphone className="h-5 w-5 shrink-0 mt-0.5 text-orange-500" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Install VoxLingua App (PWA &amp; Offline)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Install VoxLingua to your Home Screen or desktop app launcher to read all 49 bundled books, offline Bibles, uploaded books, and device voices without an active browser bar.
+              </p>
+            </div>
+          </div>
+        </div>
+        <PWAInstallButton variant="settings" />
+      </section>
 
       {/* Account & Cloud Sync Status */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">

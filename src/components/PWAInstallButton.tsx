@@ -1,89 +1,240 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'full' }> = ({
-  variant = 'compact',
-}) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+type InstallButtonVariant = 'compact' | 'full' | 'header' | 'banner' | 'settings';
 
+interface PWAInstallButtonProps {
+  variant?: InstallButtonVariant;
+  onDismissBanner?: () => void;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  variant = 'compact',
+  onDismissBanner,
+}) => {
+  const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
+  const [showInstructions, setShowInstructions] = useState(false);
+
+  // Hide install UI only once installed in standalone mode / appinstalled
   if (isInstalled) {
+    if (variant === 'settings') {
+      return (
+        <div className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-800">
+          <CheckCircle2 className="h-4 w-4 text-blue-700 shrink-0" aria-hidden="true" />
+          <span>VoxLingua App Installed (Standalone Mode)</span>
+        </div>
+      );
+    }
     return null;
   }
 
-  if (isInstallable) {
-    return (
-      <button
-        type="button"
-        onClick={() => void install()}
-        className={`inline-flex items-center justify-center gap-2 rounded-lg bg-orange-500 text-white font-semibold hover:bg-orange-600 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 ${
-          variant === 'full' ? 'px-4 py-2.5 text-sm' : 'px-3 py-1.5 text-xs'
-        }`}
-      >
-        <Download className="h-4 w-4" aria-hidden="true" />
-        Install VoxLingua App
-      </button>
-    );
-  }
+  const handleInstallClick = async () => {
+    if (isInstallable) {
+      const outcome = await install();
+      if (outcome === 'unavailable') {
+        setShowInstructions(true);
+      }
+      return;
+    }
+    setShowInstructions(true);
+  };
 
-  if (isIOS) {
-    return (
-      <>
+  const instructionsModal = showInstructions ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pwa-install-guide-title"
+    >
+      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl my-auto">
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2">
+            <Smartphone className="h-5 w-5 text-orange-500 shrink-0" aria-hidden="true" />
+            <h3 id="pwa-install-guide-title" className="text-base font-bold text-slate-900">
+              Install VoxLingua on Your Device
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowInstructions(false)}
+            aria-label="Close install instructions"
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <p className="text-xs text-slate-600 mb-4">
+          Install VoxLingua to launch fullscreen from your Home Screen and read bundled books, Bibles, and local uploads completely offline.
+        </p>
+
+        <div className="space-y-3">
+          <div
+            className={`rounded-lg border p-3.5 ${
+              !isIOS ? 'border-blue-300 bg-blue-50/60' : 'border-slate-200 bg-slate-50/60'
+            }`}
+          >
+            <p className="text-xs font-bold text-blue-900 mb-1.5">
+              Chrome / Edge on Android &amp; Desktop
+            </p>
+            <ol className="space-y-1 text-xs text-slate-700 list-decimal pl-4">
+              <li>
+                Open your browser menu (<strong>⋮</strong> in top-right or install icon in the address bar).
+              </li>
+              <li>
+                Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+              </li>
+              <li>
+                Confirm <strong>Install</strong> to add VoxLingua to your apps.
+              </li>
+            </ol>
+          </div>
+
+          <div
+            className={`rounded-lg border p-3.5 ${
+              isIOS ? 'border-orange-300 bg-orange-50/60' : 'border-slate-200 bg-slate-50/60'
+            }`}
+          >
+            <p className="text-xs font-bold text-slate-900 mb-1.5 inline-flex items-center gap-1.5">
+              <Share className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
+              Safari on iPhone &amp; iPad (iOS)
+            </p>
+            <ol className="space-y-1 text-xs text-slate-700 list-decimal pl-4">
+              <li>
+                Tap the <strong>Share</strong> button in your Safari toolbar.
+              </li>
+              <li>
+                Scroll down and tap <strong>Add to Home Screen</strong>.
+              </li>
+              <li>
+                Tap <strong>Add</strong> in the top-right corner.
+              </li>
+            </ol>
+          </div>
+        </div>
+
         <button
           type="button"
-          onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-50 transition-colors whitespace-nowrap shrink-0"
+          onClick={() => setShowInstructions(false)}
+          className="mt-5 w-full rounded-lg bg-gradient-to-r from-blue-700 to-purple-700 py-2.5 text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all"
         >
-          <Smartphone className="h-3.5 w-3.5 text-orange-500" aria-hidden="true" />
-          Install on iOS
+          Got it
         </button>
+      </div>
+    </div>
+  ) : null;
 
-        {showIOSGuide && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ios-install-title"
-          >
-            <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
-              <div className="flex items-center justify-between mb-3">
-                <h3 id="ios-install-title" className="text-base font-bold text-slate-900">
-                  Install VoxLingua on iPhone or iPad
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowIOSGuide(false)}
-                  aria-label="Close installation guide"
-                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <ol className="space-y-2 text-sm text-slate-600 list-decimal pl-5">
-                <li>
-                  Tap the <strong>Share</strong> icon in your Safari toolbar.
-                </li>
-                <li>
-                  Scroll down and tap <strong>Add to Home Screen</strong>.
-                </li>
-                <li>
-                  Tap <strong>Add</strong> to launch VoxLingua offline as an app.
-                </li>
-              </ol>
+  if (variant === 'banner') {
+    return (
+      <>
+        <div
+          role="region"
+          aria-label="Install VoxLingua app"
+          className="md:hidden border-b border-blue-200 bg-gradient-to-r from-blue-50 via-white to-orange-50 px-3 py-2"
+        >
+          <div className="mx-auto max-w-7xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Smartphone className="h-4 w-4 text-orange-500 shrink-0" aria-hidden="true" />
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {isInstallable
+                  ? 'Install VoxLingua for offline listening'
+                  : 'Add VoxLingua to Home Screen'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-blue-700 py-2 text-sm font-semibold text-white hover:bg-blue-800 transition-colors"
+                onClick={() => void handleInstallClick()}
+                className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-600 transition-colors whitespace-nowrap"
               >
-                Got it
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Install App
               </button>
+              {onDismissBanner && (
+                <button
+                  type="button"
+                  onClick={onDismissBanner}
+                  aria-label="Dismiss install banner"
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
-        )}
+        </div>
+        {instructionsModal}
       </>
     );
   }
 
-  return null;
+  if (variant === 'header') {
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => void handleInstallClick()}
+          title={
+            isInstallable
+              ? 'Install VoxLingua app on your device'
+              : 'View how to install VoxLingua on your device'
+          }
+          className="inline-flex items-center gap-1.5 rounded-lg border border-orange-400 bg-orange-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-500 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
+        >
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Install App</span>
+          <span className="sm:hidden" aria-hidden="true">Install</span>
+        </button>
+        {instructionsModal}
+      </>
+    );
+  }
+
+  if (variant === 'settings') {
+    return (
+      <>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void handleInstallClick()}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-orange-600 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {isInstallable ? 'Install App Now' : 'Install App'}
+            </button>
+            {!isInstallable && (
+              <span className="text-xs text-slate-600">
+                {isIOS
+                  ? 'Safari: tap Share -> Add to Home Screen'
+                  : isAndroid
+                  ? 'Chrome: tap ⋮ menu -> Install app (or tap button for steps)'
+                  : 'Prompt unavailable right now — click Install App for browser steps'}
+              </span>
+            )}
+          </div>
+        </div>
+        {instructionsModal}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void handleInstallClick()}
+        className={`inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 ${
+          isInstallable
+            ? 'bg-orange-500 text-white hover:bg-orange-600 shadow-sm'
+            : 'border border-orange-500 bg-orange-50 text-orange-700 hover:bg-orange-500 hover:text-white'
+        } ${variant === 'full' ? 'px-5 py-3 text-sm' : 'px-3 py-1.5 text-xs'}`}
+      >
+        <Download className="h-4 w-4" aria-hidden="true" />
+        Install App
+      </button>
+      {instructionsModal}
+    </>
+  );
 };

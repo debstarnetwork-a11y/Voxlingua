@@ -7,6 +7,7 @@ import { BrandMark } from './components/BrandMark';
 import { HomeView } from './components/HomeView';
 import { LibraryView } from './components/LibraryView';
 import { OfflineBanner } from './components/OfflineBanner';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReaderView } from './components/ReaderView';
 import { SettingsView } from './components/SettingsView';
 import { TranslateView } from './components/TranslateView';
@@ -59,6 +60,13 @@ export default function App() {
       : 'home'
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [installBannerDismissed, setInstallBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('voxlingua_install_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [session, setSession] = useState<AuthSessionInfo | null>(() =>
     authService.getCachedSession()
@@ -256,6 +264,15 @@ export default function App() {
     refreshAllData();
   };
 
+  const dismissInstallBanner = () => {
+    setInstallBannerDismissed(true);
+    try {
+      sessionStorage.setItem('voxlingua_install_banner_dismissed', '1');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const handleSignOut = async () => {
     await authService.signOut();
     setSession(null);
@@ -274,7 +291,7 @@ export default function App() {
             className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-lg shrink-0"
             aria-label="VoxLingua Home"
           >
-            <BrandMark variant="header" size="sm" className="sm:h-9" />
+            <BrandMark variant="header" size="sm" className="!h-6 sm:!h-9" />
           </button>
 
           {/* Zone 2: Concise Single-Line Nav Links */}
@@ -301,8 +318,8 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Account + Primary Action + Mobile Drawer Button */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Zone 3: Account + Install + Primary Action + Mobile Drawer Button */}
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {session ? (
               <button
                 type="button"
@@ -324,13 +341,16 @@ export default function App() {
               </button>
             )}
 
+            <PWAInstallButton variant="header" />
+
             <button
               type="button"
               onClick={() => navigateTo('reader')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-700 to-purple-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-700 to-purple-700 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all whitespace-nowrap shrink-0"
             >
-              <BookOpen className="h-4 w-4" aria-hidden="true" />
-              Open Reader
+              <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="hidden min-[420px]:inline">Open Reader</span>
+              <span className="min-[420px]:hidden" aria-hidden="true">Reader</span>
             </button>
 
             <button
@@ -396,10 +416,17 @@ export default function App() {
                   Sign In / Create Account
                 </button>
               )}
+              <div className="pt-2">
+                <PWAInstallButton variant="full" />
+              </div>
             </div>
           </nav>
         )}
       </header>
+
+      {!installBannerDismissed && (
+        <PWAInstallButton variant="banner" onDismissBanner={dismissInstallBanner} />
+      )}
 
       {/* Main Content */}
       <main className="flex-1">
