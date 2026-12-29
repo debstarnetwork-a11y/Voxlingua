@@ -13,7 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'favicon-32x32.png',
+          'bible/kjv-red-letter.json',
         ],
         manifest: {
           id: '/',
@@ -25,8 +25,6 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: '/',
           scope: '/',
-          prefer_related_applications: false,
-          related_applications: [],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -49,16 +47,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Bump cacheId cleanly (voxlingua-v6) and precache only essential shell for fast Android SW activation
-          cacheId: 'voxlingua-v7',
-          skipWaiting: true,
-          clientsClaim: true,
-          cleanupOutdatedCaches: true,
-          globPatterns: [
-            'index.html',
-            'assets/index-*.{js,css}',
-            'assets/workbox-*.js',
-          ],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2,epub,zip}'],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
@@ -69,90 +58,6 @@ export default defineConfig(() => {
             /^\/sw\.js$/,
           ],
           runtimeCaching: [
-            {
-              urlPattern: /\/(?:pwa-[^/]+|apple-touch-icon|favicon-[^/]+)\.png$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-icons-cache',
-                expiration: {
-                  maxEntries: 15,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/assets\/.*\.js$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-chunks-cache',
-                expiration: {
-                  maxEntries: 30,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/brand\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-brand-cache',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/books\/.*\.epub$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-books-cache',
-                expiration: {
-                  maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/covers\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-covers-cache',
-                expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/bible\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'voxlingua-bible-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

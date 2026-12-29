@@ -123,17 +123,6 @@ function isUuid(value: string): boolean {
 
 const parsedEpubChaptersCache = new Map<string, Chapter[]>();
 const uploadedBooksCache = new Map<string, Book>();
-let hydrateDefaultPromise: Promise<Book[]> | null = null;
-let backgroundWarmScheduled = false;
-
-async function waitForSwIdleBeforeWarm(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  if ('serviceWorker' in navigator) {
-    // Wait until SW finishes activating so background EPUB fetches never starve SW precache
-    await navigator.serviceWorker.ready;
-  }
-  await new Promise((res) => setTimeout(res, 2500));
-}
 
 function getStoredDefaultCatalogue(): Book[] {
   const cached = safeReadJSON<Book[] | null>(STORAGE_KEYS.DEFAULT_CATALOGUE, null);
@@ -1138,61 +1127,69 @@ export const bookService = {
   },
 
   async hydrateDefaultBooks(): Promise<Book[]> {
-    if (hydrateDefaultPromise) {
-      return hydrateDefaultPromise;
+    // 1. Hydrate user-uploaded books stored offline in IndexedDB
+    const storedUploads = await offlineDb.listUploadedBooks();
+    for (const entry of storedUploads) {
+      uploadedBooksCache.set(entry.id, {
+        ...entry.book,
+        chapters: entry.chapters,
+      });
     }
-    hydrateDefaultPromise = (async () => {
-      // 1. Hydrate user-uploaded books stored offline in IndexedDB
-      const storedUploads = await offlineDb.listUploadedBooks();
-      for (const entry of storedUploads) {
-        uploadedBooksCache.set(entry.id, {
-          ...entry.book,
-          chapters: entry.chapters,
-        });
-      }
 
-      // 2. Refresh data-driven default catalogue from Supabase when online (works for guests too!)
-      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-      if (isOnline && isSupabaseConfigured && supabase) {
-        try {
-          let { data, error } = await supabase
+    // 2. Refresh data-driven default catalogue from Supabase when online (works for guests too!)
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (isOnline && isSupabaseConfigured && supabase) {
+      try {
+        let { data, error } = await supabase
+          .from('books')
+          .select('*')
+          .eq('is_public_domain', true)
+          .order('sort_order', { ascending: true });
+        if (error && /sort_order/i.test(error.message)) {
+          // Backwards-compatible fallback before updated schema.sql is executed
+          const fallbackRes = await supabase
             .from('books')
             .select('*')
             .eq('is_public_domain', true)
-            .order('sort_order', { ascending: true });
-          if (error && /sort_order/i.test(error.message)) {
-            const fallbackRes = await supabase
-              .from('books')
-              .select('*')
-              .eq('is_public_domain', true)
-              .order('created_at', { ascending: true });
-            data = fallbackRes.data;
-            error = fallbackRes.error;
+            .order('created_at', { ascending: true });
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const remoteCatalogue = (data as Array<Record<string, unknown>>).map((row) =>
+            mapSupabaseBookRow(row)
+          );
+          saveStoredDefaultCatalogue(remoteCatalogue);
+          if (isCloudSyncActive()) {
+            const nonDefaults = cloudState.books.filter((b) => !b.isPublicDomain);
+            cloudState.books = [...nonDefaults, ...remoteCatalogue];
           }
-          if (!error && Array.isArray(data) && data.length > 0) {
-            const remoteCatalogue = (data as Array<Record<string, unknown>>).map((row) =>
-              mapSupabaseBookRow(row)
-            );
-            saveStoredDefaultCatalogue(remoteCatalogue);
-            if (isCloudSyncActive()) {
-              const nonDefaults = cloudState.books.filter((b) => !b.isPublicDomain);
-              cloudState.books = [...nonDefaults, ...remoteCatalogue];
-            }
-          }
-        } catch (err) {
-          console.warn('[VoxLingua] Could not refresh remote default catalogue:', err);
+        }
+      } catch (err) {
+        console.warn('[VoxLingua] Could not refresh remote default catalogue:', err);
+      }
+    }
+
+    const adapter = getAdapter();
+    const current = adapter.getBooks();
+    const activeDefaults = current.filter(
+      (b) => b.isPublicDomain && b.active !== false
+    );
+    const needsParse = activeDefaults.filter(
+      (b) => b.epubUrl && b.chapters.length === 0
+    );
+
+    if (isOnline) {
+      // Prefetch remote cover images so SW runtime caching persists them for offline reloads
+      for (const b of activeDefaults) {
+        if (b.coverImageUrl && b.coverImageUrl.startsWith('http')) {
+          void fetch(b.coverImageUrl).catch(() => {});
         }
       }
+    }
 
-      const adapter = getAdapter();
-      const current = adapter.getBooks();
-      const activeDefaults = current.filter(
-        (b) => b.isPublicDomain && b.active !== false
-      );
-      const needsParse = activeDefaults.filter(
-        (b) => b.epubUrl && b.chapters.length === 0
-      );
-
+    if (needsParse.length > 0) {
+      // 2a. Hydrate already-cached chapters from IndexedDB immediately
       const toFetch: Book[] = [];
       for (const book of needsParse) {
         if (!book.epubUrl) continue;
@@ -1207,48 +1204,40 @@ export const bookService = {
         }
       }
 
-      const refreshed = adapter.getBooks().map((b) => {
-        if (b.epubUrl && b.chapters.length === 0) {
-          const parsed = parsedEpubChaptersCache.get(b.epubUrl);
-          if (parsed && parsed.length > 0) {
-            return { ...b, chapters: parsed };
-          }
-        }
-        return b;
-      });
-      adapter.saveBooks(refreshed);
-
-      // Warm uncached bundled EPUBs AFTER Service Worker finishes installing so mobile WebAPK readiness stays fast
-      if (isOnline && toFetch.length > 0 && !backgroundWarmScheduled) {
-        backgroundWarmScheduled = true;
-        void waitForSwIdleBeforeWarm().then(async () => {
-          const BATCH_SIZE = 2;
-          for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
-            const batch = toFetch.slice(i, i + BATCH_SIZE);
-            await Promise.all(
-              batch.map(async (book) => {
-                if (!book.epubUrl || parsedEpubChaptersCache.has(book.epubUrl)) return;
-                try {
-                  const res = await fetch(book.epubUrl);
-                  if (!res.ok) return;
-                  const buffer = await res.arrayBuffer();
-                  const parsed = await parseEpubArrayBuffer(buffer, book.title);
-                  parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
-                  await offlineDb.saveParsedDefaultChapters(book.epubUrl, parsed.chapters);
-                } catch {
-                  // Ignore offline/transient warm failures; on-demand hydrateBook handles opens
-                }
-              })
-            );
-          }
-        });
+      // 2b. Parse remaining uncached EPUBs in bounded batches so mobile UI stays responsive
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
+        const batch = toFetch.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (book) => {
+            if (!book.epubUrl) return;
+            if (parsedEpubChaptersCache.has(book.epubUrl)) return;
+            try {
+              const res = await fetch(book.epubUrl);
+              if (!res.ok) return;
+              const buffer = await res.arrayBuffer();
+              const parsed = await parseEpubArrayBuffer(buffer, book.title);
+              parsedEpubChaptersCache.set(book.epubUrl, parsed.chapters);
+              await offlineDb.saveParsedDefaultChapters(book.epubUrl, parsed.chapters);
+            } catch (err) {
+              console.warn(`[VoxLingua] Could not parse default EPUB ${book.epubUrl}:`, err);
+            }
+          })
+        );
       }
+    }
 
-      return refreshed;
-    })().finally(() => {
-      hydrateDefaultPromise = null;
+    const refreshed = adapter.getBooks().map((b) => {
+      if (b.epubUrl && b.chapters.length === 0) {
+        const parsed = parsedEpubChaptersCache.get(b.epubUrl);
+        if (parsed && parsed.length > 0) {
+          return { ...b, chapters: parsed };
+        }
+      }
+      return b;
     });
-    return hydrateDefaultPromise;
+    adapter.saveBooks(refreshed);
+    return refreshed;
   },
 
   async hydrateBook(bookId: string): Promise<Book[]> {
