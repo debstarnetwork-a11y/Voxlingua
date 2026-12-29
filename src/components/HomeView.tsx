@@ -21,6 +21,7 @@ import { ttsService } from '../services/voxService';
 interface HomeViewProps {
   books: Book[];
   progressMap: Record<string, ReadingProgress>;
+  showMobileInstallInHero?: boolean;
   onNavigate: (route: AppRoute) => void;
   onOpenBook: (bookId: string) => void;
   onQuickTranslate: (text: string) => void;
@@ -48,6 +49,7 @@ const FAQS = [
 export const HomeView: React.FC<HomeViewProps> = ({
   books,
   progressMap,
+  showMobileInstallInHero = false,
   onNavigate,
   onOpenBook,
   onQuickTranslate,
@@ -120,7 +122,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 >
                   Open Public-Domain Bible
                 </button>
-                <PWAInstallButton variant="full" />
+                <div className={showMobileInstallInHero ? 'inline-flex' : 'hidden md:inline-flex'}>
+                  <PWAInstallButton variant="full" />
+                </div>
               </div>
 
               {/* Compact interactive audio preview */}

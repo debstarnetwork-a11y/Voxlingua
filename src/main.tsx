@@ -20,6 +20,16 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
       if (registration) {
         void registration.update();
       }
+      // Once SW registers cleanly, gently warm core offline assets in background so install stays fast
+      if (typeof window !== 'undefined') {
+        void navigator.serviceWorker.ready.then(() => {
+          setTimeout(() => {
+            for (const asset of ['/bible/kjv.zip', '/bible/web.zip', '/bible/kjv-red-letter.json']) {
+              void fetch(asset).catch(() => {});
+            }
+          }, 1500);
+        });
+      }
     },
   });
 }

@@ -29,6 +29,22 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="icon" type="image/png" href="/brand/VoxLingua_App_Icon.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <script>
+      (function () {
+        window.__voxDeferredInstallPrompt = null;
+        window.__voxAppInstalled = false;
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          window.__voxDeferredInstallPrompt = e;
+          window.dispatchEvent(new CustomEvent('vox:beforeinstallprompt'));
+        });
+        window.addEventListener('appinstalled', function () {
+          window.__voxAppInstalled = true;
+          window.__voxDeferredInstallPrompt = null;
+          window.dispatchEvent(new CustomEvent('vox:appinstalled'));
+        });
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

@@ -13,6 +13,11 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'favicon-32x32.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
           'bible/kjv-red-letter.json',
         ],
         manifest: {
@@ -47,7 +52,13 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2,epub,zip}'],
+          // Precache lightweight app shell & icons first so SW activates <1s and beforeinstallprompt fires cleanly
+          globPatterns: [
+            'index.html',
+            'manifest.webmanifest',
+            'assets/*.{js,css,woff,woff2}',
+            'brand/*.png',
+          ],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
@@ -58,6 +69,48 @@ export default defineConfig(() => {
             /^\/sw\.js$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/books\/.*\.epub$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-books-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/covers\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-covers-cache',
+                expiration: {
+                  maxEntries: 100,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/bible\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-bible-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

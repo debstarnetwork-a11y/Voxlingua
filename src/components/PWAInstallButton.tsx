@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-type InstallButtonVariant = 'compact' | 'full' | 'header' | 'banner' | 'settings';
+type InstallButtonVariant = 'compact' | 'full' | 'banner' | 'settings';
 
 interface PWAInstallButtonProps {
   variant?: InstallButtonVariant;
@@ -164,28 +164,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             </div>
           </div>
         </div>
-        {instructionsModal}
-      </>
-    );
-  }
-
-  if (variant === 'header') {
-    return (
-      <>
-        <button
-          type="button"
-          onClick={() => void handleInstallClick()}
-          title={
-            isInstallable
-              ? 'Install VoxLingua app on your device'
-              : 'View how to install VoxLingua on your device'
-          }
-          className="inline-flex items-center gap-1.5 rounded-lg border border-orange-400 bg-orange-50 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-500 hover:text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="hidden sm:inline">Install App</span>
-          <span className="sm:hidden" aria-hidden="true">Install</span>
-        </button>
         {instructionsModal}
       </>
     );

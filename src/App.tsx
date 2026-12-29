@@ -318,8 +318,8 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Account + Install + Primary Action + Mobile Drawer Button */}
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {/* Zone 3: Account + Primary Action + Mobile Drawer Button (single Install button handled via banner/hero/settings) */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {session ? (
               <button
                 type="button"
@@ -341,16 +341,13 @@ export default function App() {
               </button>
             )}
 
-            <PWAInstallButton variant="header" />
-
             <button
               type="button"
               onClick={() => navigateTo('reader')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-700 to-purple-700 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-blue-700 to-purple-700 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:from-blue-800 hover:to-purple-800 transition-all whitespace-nowrap shrink-0"
             >
               <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span className="hidden min-[420px]:inline">Open Reader</span>
-              <span className="min-[420px]:hidden" aria-hidden="true">Reader</span>
+              <span>Open Reader</span>
             </button>
 
             <button
@@ -416,15 +413,12 @@ export default function App() {
                   Sign In / Create Account
                 </button>
               )}
-              <div className="pt-2">
-                <PWAInstallButton variant="full" />
-              </div>
             </div>
           </nav>
         )}
       </header>
 
-      {!installBannerDismissed && (
+      {!installBannerDismissed && route !== 'settings' && (
         <PWAInstallButton variant="banner" onDismissBanner={dismissInstallBanner} />
       )}
 
@@ -434,6 +428,7 @@ export default function App() {
           <HomeView
             books={visibleBooks}
             progressMap={progressMap}
+            showMobileInstallInHero={installBannerDismissed}
             onNavigate={navigateTo}
             onOpenBook={handleOpenBook}
             onQuickTranslate={handleQuickTranslate}

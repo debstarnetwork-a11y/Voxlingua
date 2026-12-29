@@ -5,6 +5,13 @@ export interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+declare global {
+  interface Window {
+    __voxDeferredInstallPrompt?: BeforeInstallPromptEvent | null;
+    __voxAppInstalled?: boolean;
+  }
+}
+
 interface PWAInstallState {
   deferredPrompt: BeforeInstallPromptEvent | null;
   isInstalled: boolean;
@@ -16,6 +23,7 @@ interface PWAInstallState {
 function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   return (
+    Boolean(window.__voxAppInstalled) ||
     window.matchMedia('(display-mode: standalone)').matches ||
     window.matchMedia('(display-mode: minimal-ui)').matches ||
     window.matchMedia('(display-mode: window-controls-overlay)').matches ||
@@ -26,7 +34,8 @@ function detectStandalone(): boolean {
 const ua = typeof window !== 'undefined' ? window.navigator.userAgent.toLowerCase() : '';
 
 let globalState: PWAInstallState = {
-  deferredPrompt: null,
+  deferredPrompt:
+    typeof window !== 'undefined' ? window.__voxDeferredInstallPrompt || null : null,
   isInstalled: detectStandalone(),
   isIOS: /iphone|ipad|ipod/.test(ua),
   isAndroid: /android/.test(ua),
@@ -47,16 +56,36 @@ export function initPWAInstallListeners(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
 
-  emit({ isInstalled: detectStandalone() });
+  emit({
+    deferredPrompt: window.__voxDeferredInstallPrompt || globalState.deferredPrompt,
+    isInstalled: detectStandalone(),
+  });
+
+  const capturePrompt = (ev: BeforeInstallPromptEvent) => {
+    window.__voxDeferredInstallPrompt = ev;
+    emit({ deferredPrompt: ev });
+  };
 
   window.addEventListener('beforeinstallprompt', (e: Event) => {
     e.preventDefault();
-    emit({ deferredPrompt: e as BeforeInstallPromptEvent });
+    capturePrompt(e as BeforeInstallPromptEvent);
   });
 
-  window.addEventListener('appinstalled', () => {
-    emit({ isInstalled: true, deferredPrompt: null });
+  // Pick up any prompt captured by the inline <head> listener before JS module loaded
+  window.addEventListener('vox:beforeinstallprompt', () => {
+    if (window.__voxDeferredInstallPrompt) {
+      emit({ deferredPrompt: window.__voxDeferredInstallPrompt });
+    }
   });
+
+  const handleInstalled = () => {
+    window.__voxAppInstalled = true;
+    window.__voxDeferredInstallPrompt = null;
+    emit({ isInstalled: true, deferredPrompt: null });
+  };
+
+  window.addEventListener('appinstalled', handleInstalled);
+  window.addEventListener('vox:appinstalled', handleInstalled);
 
   try {
     const mq = window.matchMedia('(display-mode: standalone)');
@@ -82,7 +111,6 @@ export function initPWAInstallListeners(): void {
   }
 }
 
-// Initialize immediately on module load so early beforeinstallprompt events are never missed
 initPWAInstallListeners();
 
 export function usePWAInstall() {
@@ -101,19 +129,27 @@ export function usePWAInstall() {
   }, []);
 
   const install = async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
-    const promptEvent = globalState.deferredPrompt;
+    const promptEvent =
+      globalState.deferredPrompt ||
+      (typeof window !== 'undefined' ? window.__voxDeferredInstallPrompt : null);
     if (!promptEvent) {
       return 'unavailable';
     }
     try {
       await promptEvent.prompt();
       const { outcome } = await promptEvent.userChoice;
+      if (typeof window !== 'undefined') {
+        window.__voxDeferredInstallPrompt = null;
+      }
       emit({
         deferredPrompt: null,
         isInstalled: outcome === 'accepted' ? true : globalState.isInstalled,
       });
       return outcome;
     } catch {
+      if (typeof window !== 'undefined') {
+        window.__voxDeferredInstallPrompt = null;
+      }
       emit({ deferredPrompt: null });
       return 'unavailable';
     }
