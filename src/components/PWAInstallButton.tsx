@@ -78,8 +78,24 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         </div>
 
         <p className="text-xs text-slate-600 mb-4">
-          Your browser has not supplied a native install prompt yet (this happens on iOS Safari, in-app browsers, or before Chrome finishes verifying readiness). Follow the steps below:
+          {isInstallable
+            ? 'Your browser just made the native install prompt available! Tap below to install VoxLingua directly.'
+            : 'Your browser has not supplied a native install prompt yet (this happens on iOS Safari, in-app browsers, or while Chrome finishes verifying readiness). Follow the steps below:'}
         </p>
+
+        {isInstallable && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowInstructions(false);
+              void install();
+            }}
+            className="mb-4 w-full inline-flex items-center justify-center gap-2 rounded-lg bg-orange-500 py-2.5 text-sm font-semibold text-white hover:bg-orange-600 transition-colors"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Native Install Ready — Install Now
+          </button>
+        )}
 
         <div className="space-y-3">
           <div

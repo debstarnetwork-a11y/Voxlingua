@@ -6,7 +6,7 @@ import App from './App.tsx';
 import './index.css';
 
 const SW_VERSION_KEY = 'voxlingua_sw_version';
-const SW_VERSION = 'voxlingua-v3';
+const SW_VERSION = 'voxlingua-v4';
 
 async function clearLegacyPwaCachesOnVersionBump(): Promise<void> {
   if (typeof window === 'undefined' || !('caches' in window)) return;
@@ -39,39 +39,39 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     }
   });
 
-  void clearLegacyPwaCachesOnVersionBump().finally(() => {
-    const updateSW = registerSW({
-      immediate: true,
-      onNeedRefresh() {
-        console.info('[VoxLingua PWA] New SW waiting; activating update');
-        void updateSW(true);
-      },
-      onOfflineReady() {
-        console.info('[VoxLingua PWA] App shell cached for offline use');
-      },
-      onRegisteredSW(_swUrl, registration) {
-        if (registration) {
-          console.info('[VoxLingua PWA] SW registered with scope:', registration.scope);
-          void registration.update();
-          document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-              void registration.update();
-            }
-          });
-        }
-        // Gently warm core Bible ZIPs only AFTER SW activates cleanly so installability is never starved
-        void navigator.serviceWorker.ready.then(() => {
-          setTimeout(() => {
-            for (const asset of ['/bible/kjv.zip', '/bible/web.zip', '/bible/kjv-red-letter.json']) {
-              void fetch(asset).catch(() => {});
-            }
-          }, 3000);
+  // Register SW immediately without waiting on async cache enumeration
+  void clearLegacyPwaCachesOnVersionBump();
+  const updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      console.info('[VoxLingua PWA] New SW waiting; activating update');
+      void updateSW(true);
+    },
+    onOfflineReady() {
+      console.info('[VoxLingua PWA] App shell cached for offline use');
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) {
+        console.info('[VoxLingua PWA] SW registered with scope:', registration.scope);
+        void registration.update();
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            void registration.update();
+          }
         });
-      },
-      onRegisterError(error) {
-        console.error('[VoxLingua PWA] SW registration error:', error);
-      },
-    });
+      }
+      // Wait for SW to finish activating cleanly BEFORE warming Bible ZIPs so installability isn't starved
+      void navigator.serviceWorker.ready.then(() => {
+        setTimeout(() => {
+          for (const asset of ['/bible/kjv.zip', '/bible/web.zip', '/bible/kjv-red-letter.json']) {
+            void fetch(asset).catch(() => {});
+          }
+        }, 2500);
+      });
+    },
+    onRegisterError(error) {
+      console.error('[VoxLingua PWA] SW registration error:', error);
+    },
   });
 }
 

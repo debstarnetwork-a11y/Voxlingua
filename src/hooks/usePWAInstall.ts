@@ -85,6 +85,7 @@ export function initPWAInstallListeners(): void {
 
   const capturePrompt = (ev: BeforeInstallPromptEvent) => {
     window.__voxDeferredInstallPrompt = ev;
+    if (globalState.deferredPrompt === ev) return;
     console.info('[VoxLingua PWA] beforeinstallprompt captured', {
       platforms: ev.platforms,
     });

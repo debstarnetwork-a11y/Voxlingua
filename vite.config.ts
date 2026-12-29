@@ -54,15 +54,16 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Bump cacheId on SW changes and precache lightweight app shell cleanly (no duplicate manifest)
-          cacheId: 'voxlingua-v3',
+          // Bump cacheId cleanly (voxlingua-v4) and precache minimal core app shell for <3s mobile SW activation
+          cacheId: 'voxlingua-v4',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: [
             'index.html',
             'assets/*.{js,css,woff,woff2}',
-            'brand/*.png',
+            'brand/VoxLingua_Horizontal_Lockup.png',
+            'brand/VoxLingua_White_Monochrome.png',
           ],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           navigateFallback: '/index.html',
