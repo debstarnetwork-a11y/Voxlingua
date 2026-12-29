@@ -129,11 +129,8 @@ let backgroundWarmScheduled = false;
 async function waitForSwIdleBeforeWarm(): Promise<void> {
   if (typeof window === 'undefined') return;
   if ('serviceWorker' in navigator) {
-    // Wait cleanly up to 20s for SW to finish activating so background EPUB fetches never starve SW precache
-    await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise((res) => setTimeout(res, 20000)),
-    ]);
+    // Wait until SW finishes activating so background EPUB fetches never starve SW precache
+    await navigator.serviceWorker.ready;
   }
   await new Promise((res) => setTimeout(res, 2500));
 }

@@ -14,10 +14,6 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon-32x32.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
         ],
         manifest: {
           id: '/',
@@ -53,8 +49,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Bump cacheId cleanly (voxlingua-v5) and precache only essential shell + PWA icons for fast Android activation
-          cacheId: 'voxlingua-v5',
+          // Bump cacheId cleanly (voxlingua-v6) and precache only essential shell for fast Android SW activation
+          cacheId: 'voxlingua-v6',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
@@ -73,6 +69,20 @@ export default defineConfig(() => {
             /^\/sw\.js$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/(?:pwa-[^/]+|apple-touch-icon|favicon-[^/]+)\.png$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-icons-cache',
+                expiration: {
+                  maxEntries: 15,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /\/assets\/.*\.js$/i,
               handler: 'CacheFirst',
