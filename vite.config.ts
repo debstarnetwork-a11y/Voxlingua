@@ -50,7 +50,7 @@ export default defineConfig(() => {
         },
         workbox: {
           // Bump cacheId cleanly (voxlingua-v6) and precache only essential shell for fast Android SW activation
-          cacheId: 'voxlingua-v6',
+          cacheId: 'voxlingua-v7',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,

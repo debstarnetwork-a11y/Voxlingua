@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -26,6 +27,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   } = usePWAInstall();
   const [showInstructions, setShowInstructions] = useState(false);
 
+  useEffect(() => {
+    if (!showInstructions) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowInstructions(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showInstructions]);
+
   // Hide install UI only once installed in standalone mode / appinstalled
   if (isInstalled) {
     if (variant === 'settings') {
@@ -52,14 +62,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     setShowInstructions(true);
   };
 
-  const instructionsModal = showInstructions ? (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pwa-install-guide-title"
-    >
-      <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl my-auto">
+  const instructionsModal =
+    showInstructions && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pwa-install-guide-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowInstructions(false);
+              }
+            }}
+          >
+            <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl my-auto">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="flex items-center gap-2">
             <Smartphone className="h-5 w-5 text-orange-500 shrink-0" aria-hidden="true" />
@@ -150,8 +167,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           Got it
         </button>
       </div>
-    </div>
-  ) : null;
+    </div>,
+          document.body
+        )
+      : null;
 
   const errorBanner = promptError ? (
     <div
