@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export interface BeforeInstallPromptEvent extends Event {
+  platforms?: string[];
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
@@ -12,12 +13,21 @@ declare global {
   }
 }
 
+export type InstallAttemptResult = {
+  outcome: 'accepted' | 'dismissed' | 'unavailable' | 'error';
+  platform?: string;
+  errorMessage?: string;
+};
+
 interface PWAInstallState {
   deferredPrompt: BeforeInstallPromptEvent | null;
   isInstalled: boolean;
   isIOS: boolean;
   isAndroid: boolean;
   swRegistered: boolean;
+  swControlling: boolean;
+  lastOutcome: InstallAttemptResult['outcome'] | null;
+  promptError: string | null;
 }
 
 function detectStandalone(): boolean {
@@ -40,6 +50,12 @@ let globalState: PWAInstallState = {
   isIOS: /iphone|ipad|ipod/.test(ua),
   isAndroid: /android/.test(ua),
   swRegistered: false,
+  swControlling:
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? Boolean(navigator.serviceWorker.controller)
+      : false,
+  lastOutcome: null,
+  promptError: null,
 };
 
 const subscribers = new Set<(state: PWAInstallState) => void>();
@@ -56,14 +72,23 @@ export function initPWAInstallListeners(): void {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
 
+  const preCaptured = window.__voxDeferredInstallPrompt || globalState.deferredPrompt;
+  if (preCaptured) {
+    console.info('[VoxLingua PWA] Picked up early beforeinstallprompt event', {
+      platforms: preCaptured.platforms,
+    });
+  }
   emit({
-    deferredPrompt: window.__voxDeferredInstallPrompt || globalState.deferredPrompt,
+    deferredPrompt: preCaptured,
     isInstalled: detectStandalone(),
   });
 
   const capturePrompt = (ev: BeforeInstallPromptEvent) => {
     window.__voxDeferredInstallPrompt = ev;
-    emit({ deferredPrompt: ev });
+    console.info('[VoxLingua PWA] beforeinstallprompt captured', {
+      platforms: ev.platforms,
+    });
+    emit({ deferredPrompt: ev, promptError: null });
   };
 
   window.addEventListener('beforeinstallprompt', (e: Event) => {
@@ -71,17 +96,22 @@ export function initPWAInstallListeners(): void {
     capturePrompt(e as BeforeInstallPromptEvent);
   });
 
-  // Pick up any prompt captured by the inline <head> listener before JS module loaded
   window.addEventListener('vox:beforeinstallprompt', () => {
     if (window.__voxDeferredInstallPrompt) {
-      emit({ deferredPrompt: window.__voxDeferredInstallPrompt });
+      capturePrompt(window.__voxDeferredInstallPrompt);
     }
   });
 
   const handleInstalled = () => {
+    console.info('[VoxLingua PWA] appinstalled event fired');
     window.__voxAppInstalled = true;
     window.__voxDeferredInstallPrompt = null;
-    emit({ isInstalled: true, deferredPrompt: null });
+    emit({
+      isInstalled: true,
+      deferredPrompt: null,
+      lastOutcome: 'accepted',
+      promptError: null,
+    });
   };
 
   window.addEventListener('appinstalled', handleInstalled);
@@ -103,10 +133,24 @@ export function initPWAInstallListeners(): void {
 
   if ('serviceWorker' in navigator) {
     void navigator.serviceWorker.getRegistration().then((reg) => {
-      if (reg) emit({ swRegistered: true });
+      if (reg) {
+        emit({
+          swRegistered: true,
+          swControlling: Boolean(navigator.serviceWorker.controller),
+        });
+      }
     });
     void navigator.serviceWorker.ready.then(() => {
-      emit({ swRegistered: true });
+      emit({
+        swRegistered: true,
+        swControlling: Boolean(navigator.serviceWorker.controller),
+      });
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      emit({
+        swRegistered: true,
+        swControlling: Boolean(navigator.serviceWorker.controller),
+      });
     });
   }
 }
@@ -128,30 +172,53 @@ export function usePWAInstall() {
     };
   }, []);
 
-  const install = async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+  const install = async (): Promise<InstallAttemptResult> => {
     const promptEvent =
       globalState.deferredPrompt ||
       (typeof window !== 'undefined' ? window.__voxDeferredInstallPrompt : null);
+
     if (!promptEvent) {
-      return 'unavailable';
+      console.info(
+        '[VoxLingua PWA] Install clicked with no deferred beforeinstallprompt event',
+        {
+          swRegistered: globalState.swRegistered,
+          swControlling: globalState.swControlling,
+          isIOS: globalState.isIOS,
+          isAndroid: globalState.isAndroid,
+        }
+      );
+      emit({ lastOutcome: 'unavailable', promptError: null });
+      return { outcome: 'unavailable' };
     }
+
     try {
+      console.info('[VoxLingua PWA] Invoking native deferredPrompt.prompt()');
       await promptEvent.prompt();
-      const { outcome } = await promptEvent.userChoice;
+      const choice = await promptEvent.userChoice;
+      console.info('[VoxLingua PWA] prompt userChoice outcome:', choice);
       if (typeof window !== 'undefined') {
         window.__voxDeferredInstallPrompt = null;
       }
       emit({
         deferredPrompt: null,
-        isInstalled: outcome === 'accepted' ? true : globalState.isInstalled,
+        isInstalled: choice.outcome === 'accepted' ? true : globalState.isInstalled,
+        lastOutcome: choice.outcome,
+        promptError: null,
       });
-      return outcome;
-    } catch {
+      return { outcome: choice.outcome, platform: choice.platform };
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'Native install prompt failed unexpectedly.';
+      console.error('[VoxLingua PWA] native prompt() error:', err);
       if (typeof window !== 'undefined') {
         window.__voxDeferredInstallPrompt = null;
       }
-      emit({ deferredPrompt: null });
-      return 'unavailable';
+      emit({
+        deferredPrompt: null,
+        lastOutcome: 'error',
+        promptError: errorMessage,
+      });
+      return { outcome: 'error', errorMessage };
     }
   };
 
@@ -161,6 +228,9 @@ export function usePWAInstall() {
     isIOS: state.isIOS,
     isAndroid: state.isAndroid,
     swRegistered: state.swRegistered,
+    swControlling: state.swControlling,
+    lastOutcome: state.lastOutcome,
+    promptError: state.promptError,
     install,
   };
 }

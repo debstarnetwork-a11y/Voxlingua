@@ -30,6 +30,8 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          related_applications: [],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -52,10 +54,13 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Precache lightweight app shell & icons first so SW activates <1s and beforeinstallprompt fires cleanly
+          // Bump cacheId on SW changes and precache lightweight app shell cleanly (no duplicate manifest)
+          cacheId: 'voxlingua-v3',
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: [
             'index.html',
-            'manifest.webmanifest',
             'assets/*.{js,css,woff,woff2}',
             'brand/*.png',
           ],

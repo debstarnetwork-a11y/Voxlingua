@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 type InstallButtonVariant = 'compact' | 'full' | 'banner' | 'settings';
@@ -13,7 +13,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'compact',
   onDismissBanner,
 }) => {
-  const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    swRegistered,
+    swControlling,
+    lastOutcome,
+    promptError,
+    install,
+  } = usePWAInstall();
   const [showInstructions, setShowInstructions] = useState(false);
 
   // Hide install UI only once installed in standalone mode / appinstalled
@@ -31,12 +41,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   const handleInstallClick = async () => {
     if (isInstallable) {
-      const outcome = await install();
-      if (outcome === 'unavailable') {
+      const result = await install();
+      // Never mask a native prompt error or explicit user dismissal with the generic fallback modal
+      if (result.outcome === 'unavailable') {
         setShowInstructions(true);
       }
       return;
     }
+    console.info('[VoxLingua PWA] Showing browser manual install instructions (prompt unavailable)');
     setShowInstructions(true);
   };
 
@@ -66,7 +78,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         </div>
 
         <p className="text-xs text-slate-600 mb-4">
-          Install VoxLingua to launch fullscreen from your Home Screen and read bundled books, Bibles, and local uploads completely offline.
+          Your browser has not supplied a native install prompt yet (this happens on iOS Safari, in-app browsers, or before Chrome finishes verifying readiness). Follow the steps below:
         </p>
 
         <div className="space-y-3">
@@ -80,13 +92,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             </p>
             <ol className="space-y-1 text-xs text-slate-700 list-decimal pl-4">
               <li>
-                Open your browser menu (<strong>⋮</strong> in top-right or install icon in the address bar).
+                Open the browser menu (<strong>⋮</strong> in top-right or install icon in the address bar).
               </li>
               <li>
                 Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.
               </li>
               <li>
-                Confirm <strong>Install</strong> to add VoxLingua to your apps.
+                If opened inside another app (WhatsApp/Telegram/Facebook), choose <strong>Open in Chrome</strong> first.
               </li>
             </ol>
           </div>
@@ -122,6 +134,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           Got it
         </button>
       </div>
+    </div>
+  ) : null;
+
+  const errorBanner = promptError ? (
+    <div
+      role="alert"
+      className="mt-2 flex items-start gap-2 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-xs text-slate-900"
+    >
+      <AlertCircle className="h-4 w-4 text-orange-600 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>
+        Native install prompt error: <strong>{promptError}</strong>
+      </span>
     </div>
   ) : null;
 
@@ -163,6 +187,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               )}
             </div>
           </div>
+          {errorBanner}
         </div>
         {instructionsModal}
       </>
@@ -172,7 +197,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   if (variant === 'settings') {
     return (
       <>
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -188,10 +213,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   ? 'Safari: tap Share -> Add to Home Screen'
                   : isAndroid
                   ? 'Chrome: tap ⋮ menu -> Install app (or tap button for steps)'
-                  : 'Prompt unavailable right now — click Install App for browser steps'}
+                  : 'Prompt not yet fired — click Install App for browser steps'}
               </span>
             )}
           </div>
+          <p className="text-[11px] font-mono text-slate-500">
+            SW: {swControlling ? 'controlling' : swRegistered ? 'registered' : 'pending'} · Prompt:{' '}
+            {isInstallable ? 'ready' : lastOutcome || 'waiting'}
+          </p>
+          {errorBanner}
         </div>
         {instructionsModal}
       </>
@@ -200,18 +230,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => void handleInstallClick()}
-        className={`inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 ${
-          isInstallable
-            ? 'bg-orange-500 text-white hover:bg-orange-600 shadow-sm'
-            : 'border border-orange-500 bg-orange-50 text-orange-700 hover:bg-orange-500 hover:text-white'
-        } ${variant === 'full' ? 'px-5 py-3 text-sm' : 'px-3 py-1.5 text-xs'}`}
-      >
-        <Download className="h-4 w-4" aria-hidden="true" />
-        Install App
-      </button>
+      <div className="inline-flex flex-col items-start">
+        <button
+          type="button"
+          onClick={() => void handleInstallClick()}
+          className={`inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2 ${
+            isInstallable
+              ? 'bg-orange-500 text-white hover:bg-orange-600 shadow-sm'
+              : 'border border-orange-500 bg-orange-50 text-orange-700 hover:bg-orange-500 hover:text-white'
+          } ${variant === 'full' ? 'px-5 py-3 text-sm' : 'px-3 py-1.5 text-xs'}`}
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Install App
+        </button>
+        {errorBanner}
+      </div>
       {instructionsModal}
     </>
   );
