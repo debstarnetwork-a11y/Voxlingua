@@ -6,7 +6,7 @@ import App from './App.tsx';
 import './index.css';
 
 const SW_VERSION_KEY = 'voxlingua_sw_version';
-const SW_VERSION = 'voxlingua-v4';
+const SW_VERSION = 'voxlingua-v5';
 
 async function clearLegacyPwaCachesOnVersionBump(): Promise<void> {
   if (typeof window === 'undefined' || !('caches' in window)) return;

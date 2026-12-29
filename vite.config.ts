@@ -18,7 +18,6 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'bible/kjv-red-letter.json',
         ],
         manifest: {
           id: '/',
@@ -54,16 +53,15 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Bump cacheId cleanly (voxlingua-v4) and precache minimal core app shell for <3s mobile SW activation
-          cacheId: 'voxlingua-v4',
+          // Bump cacheId cleanly (voxlingua-v5) and precache only essential shell + PWA icons for fast Android activation
+          cacheId: 'voxlingua-v5',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: [
             'index.html',
-            'assets/*.{js,css,woff,woff2}',
-            'brand/VoxLingua_Horizontal_Lockup.png',
-            'brand/VoxLingua_White_Monochrome.png',
+            'assets/index-*.{js,css}',
+            'assets/workbox-*.js',
           ],
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           navigateFallback: '/index.html',
@@ -75,6 +73,34 @@ export default defineConfig(() => {
             /^\/sw\.js$/,
           ],
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.js$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-chunks-cache',
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/brand\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'voxlingua-brand-cache',
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /\/books\/.*\.epub$/i,
               handler: 'CacheFirst',

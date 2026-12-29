@@ -43,6 +43,16 @@
           window.__voxDeferredInstallPrompt = null;
           window.dispatchEvent(new CustomEvent('vox:appinstalled'));
         });
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker
+            .register('/sw.js', { scope: '/' })
+            .then(function (reg) {
+              if (reg && reg.update) reg.update();
+            })
+            .catch(function (err) {
+              console.error('[VoxLingua PWA] Early SW register failed:', err);
+            });
+        }
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
